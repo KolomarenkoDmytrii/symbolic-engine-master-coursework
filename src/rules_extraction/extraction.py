@@ -81,8 +81,9 @@ METADATA_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "Write a concise 1–2 sentence description and a short subject "
-            "domain phrase. Use only the source path and chunk summaries.",
+            "Write a specific and descriptive 4-6 sentences description "
+            "(so it covers what functionality is described and what problems are solved or described) "
+            "and a short subject domain phrase. Use only the source path and chunk summaries.",
         ),
         (
             "human",

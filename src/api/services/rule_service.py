@@ -7,6 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from langchain_community.retrievers import BM25Retriever
+from langchain_core.documents import Document
+
 from ...data_models import RuleArtifact
 from ...rules_extraction.pipeline import process_file
 from ...rules_extraction.extraction import build_chains
@@ -17,6 +20,11 @@ from ...rules_extraction.models import (
 from ...config import api_settings
 
 logger = logging.getLogger(__name__)
+
+
+def bm25_tokens(text: str) -> list[str]:
+    # Keep parameter names such as FS_THR_ENABLE intact.
+    return re.findall(r"[a-z0-9]+(?:_[a-z0-9]+)*", text.lower())
 
 
 def tokenize(text: str) -> set[str]:
@@ -48,6 +56,85 @@ class RuleService:
         self.rules_dir = rules_dir.resolve()
         self.index_path = index_path.resolve()
         self.top_k = top_k
+        self._bm25_cache_key: tuple[Any, ...] | None = None
+        self._bm25_retriever: BM25Retriever | None = None
+
+    def _extract_rule_terms(self, record: dict[str, Any]) -> str:
+        """
+        Extracts technical terms (predicates and atoms) from the provenance
+        JSON to support technical keyword matching.
+        """
+        provenance_path = self._resolve_path(
+            record.get("provenance_path"),
+            required=False,
+        )
+        if provenance_path is None:
+            return ""
+
+        try:
+            data = json.loads(provenance_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning(
+                "Could not read provenance for %s: %s",
+                record.get("source_path"),
+                exc,
+            )
+            return ""
+
+        terms: list[str] = []
+
+        for rule_dict in data.get("rules", []):
+            try:
+                rule = PrologRule(**rule_dict)
+                head = rule.head
+
+                # Add the predicate name and its arguments
+                terms.append(head.name)
+                terms.extend(str(arg.value) for arg in head.args)
+
+                # Add terms from all alternative predicates
+                for alternative in rule.alternatives:
+                    for predicate in alternative.predicates:
+                        terms.append(predicate.name)
+                        terms.extend(str(arg.value) for arg in predicate.args)
+
+                if rule.evidence:
+                    terms.append(rule.evidence)
+
+            except Exception as exc:
+                logger.warning(
+                    "Skipping invalid provenance rule in %s: %s",
+                    record.get("source_path"),
+                    exc,
+                )
+
+        return " ".join(terms)
+
+    def _record_search_text(self, record: dict[str, Any]) -> str:
+        """
+        Constructs a rich searchable text block by combining descriptive
+        metadata and technical rule terms.
+        """
+        # 1. Collect all descriptive fields
+        fields = [
+            record.get("source_path", ""),
+            record.get("domain", ""),
+            record.get("description", ""),
+            record.get("intents", ""),
+        ]
+
+        # 2. Join descriptive fields
+        text = " ".join(str(value) for value in fields if value)
+
+        # 3. ALWAYS incorporate technical rule terms (predicates/atoms)
+        # This ensures that a "human language" query containing technical
+        # terms (like FS_THR_ENABLE) will match the rule even if the
+        # high-level description is generic.
+        technical_terms = self._extract_rule_terms(record)
+        if technical_terms:
+            text += " " + technical_terms
+
+        return text.strip()
 
     def _rank_records(
         self,
@@ -55,24 +142,66 @@ class RuleService:
         query: str,
         top_k: int,
     ) -> list[dict[str, Any]]:
-        """Ranks records based on token overlap with the query."""
-        query_tokens = tokenize(query)
-        scored: list[tuple[int, dict[str, Any]]] = []
+        if top_k <= 0:
+            return []
 
-        for record in records:
-            if not record.get("rule_count"):
+        searchable_records = [
+            (record, self._record_search_text(record))
+            for record in records
+            if record.get("rule_count", 0) > 0
+        ]
+        searchable_records = [
+            (record, text) for record, text in searchable_records if text
+        ]
+
+        if not searchable_records or not bm25_tokens(query):
+            return []
+
+        cache_key = (
+            top_k,
+            tuple(
+                (str(record.get("source_path", "")), text)
+                for record, text in searchable_records
+            ),
+        )
+
+        if cache_key != self._bm25_cache_key:
+            documents = [
+                Document(
+                    page_content=text,
+                    metadata={"record_index": index},
+                )
+                for index, (_, text) in enumerate(searchable_records)
+            ]
+
+            self._bm25_retriever = BM25Retriever.from_documents(
+                documents,
+                k=min(top_k, len(documents)),
+                preprocess_func=bm25_tokens,
+            )
+            self._bm25_cache_key = cache_key
+
+        assert self._bm25_retriever is not None
+        hits = self._bm25_retriever.invoke(query)
+
+        query_terms = set(bm25_tokens(query))
+        ranked: list[dict[str, Any]] = []
+        seen: set[int] = set()
+
+        for hit in hits:
+            index = hit.metadata.get("record_index")
+            if not isinstance(index, int) or index in seen:
                 continue
 
-            searchable = " ".join(
-                str(record.get(key, ""))
-                for key in ("source_path", "domain", "description")
-            )
-            score = len(query_tokens & tokenize(searchable))
-            if score > 0:
-                scored.append((score, record))
+            # BM25 may return top-k documents even when they have no query-term
+            # overlap. Keep the previous behavior of excluding zero-match records.
+            if not query_terms.intersection(bm25_tokens(hit.page_content)):
+                continue
 
-        scored.sort(key=lambda item: item[0], reverse=True)
-        return [record for _, record in scored[:top_k]]
+            seen.add(index)
+            ranked.append(searchable_records[index][0])
+
+        return ranked
 
     def _build_artifact(self, record: dict[str, Any]) -> RuleArtifact:
         artifact_id = record.get("source_path")
@@ -225,6 +354,7 @@ class RuleService:
         """Main entry point for rule selection via keyword search."""
         records = self._load_index()
         selected_records = self._rank_records(records, question, self.top_k)
+        print(f"RuleService.select_rules(): {question}")
 
         if not selected_records:
             raise LookupError("No matching rules found for the given query.")

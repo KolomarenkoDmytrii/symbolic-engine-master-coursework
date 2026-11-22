@@ -10,5 +10,7 @@ pydantic
 langchain
 langchain-openai
 langchain-prolog
+langchain-community
+rank-bm25
 uvicorn
 fastapi
