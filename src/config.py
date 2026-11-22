@@ -22,6 +22,7 @@ DEFAULT_MODEL = "google/gemma-3-27b-it:deepinfra"
 
 DOCS_DIR = Path("./documents")
 
+
 @dataclass(frozen=True)
 class RstSettings:
     """Configuration shared by the RST processing classes."""
@@ -56,6 +57,7 @@ class BatchLimits:
 class Labels(TypedDict):
     entity_labels: Sequence[str]
     relation_labels: Sequence[str]
+    atoms: Sequence[str]
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,10 @@ with open(
     Path(os.environ["CONFIG_DIR"]) / "labels.json", encoding="utf-8"
 ) as labels_file:
     _labels = json.load(labels_file)
+
+# Export atoms for use in other services
+prolog_atoms = set(_labels.get("atoms", []))
+print(f"DEBUG: Exported prolog_atoms: {prolog_atoms}")  # <--- ADD THIS
 
 extraction_settings = ExtractionSettings(
     model=ModelSettings(

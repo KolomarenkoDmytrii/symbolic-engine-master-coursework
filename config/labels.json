@@ -28,5 +28,18 @@
         "remains_in",
         "clears_when",
         "modifies"
+    ],
+    "atoms": [
+        "radio_failsafe",
+        "vibration",
+        "rtl",
+        "land",
+        "gps",
+        "ekf_vertical_velocity_innovation",
+        "FS_EKF_THRESH",
+        "FS_DR_TIMEOUT",
+        "FS_THR_ENABLE",
+        "receiver_power_loss",
+        "flight_mode"
     ]
 }

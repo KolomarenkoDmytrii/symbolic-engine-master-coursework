@@ -30,6 +30,7 @@ def response_text(response: Any) -> str:
 
     return str(content)
 
+
 def _validate_plan_argument(argument: dict) -> None:
     if not isinstance(argument, dict) or len(argument) != 1:
         raise ValueError("Each argument must contain exactly one kind.")
@@ -50,6 +51,7 @@ def _validate_plan_argument(argument: dict) -> None:
             raise ValueError("Invalid planner number.")
     else:
         raise ValueError(f"Unsupported argument kind: {kind!r}")
+
 
 def parse_plan_json(text: str) -> dict[str, Any]:
     cleaned = text.strip()
@@ -211,80 +213,235 @@ User question:
 
         return parse_plan_json(response_text(response))
 
-    @staticmethod
-    def _render_argument(
-        item: dict[str, Any],
-        allowed_atoms: set[str],
-    ) -> str:
-        if not isinstance(item, dict) or len(item) != 1:
-            raise ValueError("Invalid plan argument.")
+    def _parse_plan_into_arguments(self, plan: list[str]) -> list[str]:
+        """
+        A robust parser that attempts to convert LLM "thought" steps
+        into valid predicate(arg) strings.
+        """
+        parsed_goals = []
 
-        if "atom" in item:
-            atom = item["atom"]
-            if not isinstance(atom, str):
-                raise ValueError("Atom must be a string.")
-            if atom not in allowed_atoms:
-                raise ValueError(f"Unknown Prolog atom: {atom!r}")
-            return safe_atom(atom)
-
-        if "var" in item:
-            variable = item["var"]
-            if not isinstance(variable, str) or not VARIABLE_NAME.fullmatch(variable):
-                raise ValueError("Invalid variable name.")
-            return variable
-
-        if "number" in item:
-            number = item["number"]
-            if isinstance(number, bool) or not isinstance(number, (int, float)):
-                raise ValueError("Invalid number.")
-            if isinstance(number, float) and not math.isfinite(number):
-                raise ValueError("Invalid numeric value.")
-            return repr(number)
-
-        raise ValueError("Argument must contain atom, var or number.")
-
-    def make_goal(
-        self,
-        plan: dict[str, Any],
-        context: PipelineContext,
-    ) -> str:
-
-        predicate = plan.get("predicate")
-        arguments = plan.get("arguments")
-
-        if not isinstance(predicate, str):
-            raise ValueError("Invalid predicate.")
-
-        if not isinstance(arguments, list):
-            raise ValueError("Invalid arguments.")
-
-        if not re.fullmatch(
-            r"[a-z][A-Za-z0-9_]*",
-            predicate,
-        ):
-            raise ValueError("Invalid predicate name.")
-
-        matching = [
-            signature
-            for signature in context.signatures
-            if (
-                signature["predicate"] == predicate
-                and signature["arity"] == len(arguments)
-            )
+        # Patterns to catch common LLM "natural language" ways of describing goals
+        # 1. "sensor of gps" -> "sensor(gps)"
+        # 2. "parameter FS_THR_ENABLE" -> "parameter(FS_THR_ENABLE)"
+        # 3. "failsafe_trigger with radio_failsafe" -> "failsafe_trigger(radio_failsafe)"
+        # 4. "check communication_link: lost" -> "communication_link(lost)"
+        patterns = [
+            r"(\w+)\s+of\s+(\w+)",
+            r"(\w+)\s+with\s+(\w+)",
+            r"(\w+)\s+(?:is|parameter|value|check)\s+(\w+)",
+            r"(\w+)\s*[:\-]\s*(\w+)",
+            r"(\w+)\s+(\w+)",  # Fallback for "predicate arg"
         ]
-        if not matching:
-            raise ValueError(f"No allowed signature for {predicate}/{len(arguments)}.")
 
-        allowed_atoms = set(context.graph_atoms)
-        allowed_atoms.update(extract_prolog_atoms(context.graph_facts))
+        for item in plan:
+            cleaned = item.strip().lower()
 
-        for artifact in context.rule_files:
-            source = artifact.prolog_path.read_text(encoding="utf-8")
-            allowed_atoms.update(extract_prolog_atoms(source))
+            # Skip if the item is just a meta-comment or number (e.g., "1.", "Step 1")
+            if re.match(r"^\d+[\.\)]", cleaned) or cleaned in [
+                "step",
+                "plan",
+                "predicate",
+            ]:
+                continue
 
-        rendered = [self._render_argument(item, allowed_atoms) for item in arguments]
+            # 1. If it's already in predicate(arg) format, use it
+            if re.search(r"\w+\(.*\)", cleaned):
+                parsed_goals.append(cleaned)
+                continue
 
-        if not rendered:
-            return predicate
+            # 2. Try linguistic pattern matching
+            matched = False
+            for pattern in patterns:
+                match = re.search(pattern, cleaned)
+                if match:
+                    parsed_goals.append(f"{match.group(1)}({match.group(2)})")
+                    matched = True
+                    break
 
-        return f"{predicate}({', '.join(rendered)})"
+            # 3. If no pattern matches, pass it through (it will fail validation in _render_argument)
+            if not matched:
+                parsed_goals.append(cleaned)
+
+        return parsed_goals
+
+    def _render_argument(
+        self, argument: str, signatures: list[dict], allowed_atoms: set[str]
+    ) -> str:
+        """
+        Renders and validates using dual-layer check:
+        Layer 1: Predicate/Arity (against context signatures)
+        Layer 2: Atoms (against context allowed atoms)
+        """
+        match = re.match(r"(\w+)\((.*)\)", argument)
+        if not match:
+            raise ValueError(
+                f"Invalid goal format: {argument!r}. Expected 'predicate(arg)'."
+            )
+
+        predicate = match.group(1)
+        args_str = match.group(2)
+        args = [a.strip() for a in args_str.split(",")] if args_str.strip() else []
+        arity = len(args)
+
+        # LAYER 1: Arity Check (via signatures)
+        valid_arity = any(
+            sig["predicate"] == predicate and sig["arity"] == arity
+            for sig in signatures
+        )
+        if not valid_arity:
+            raise ValueError(
+                f"Arity mismatch for {predicate!r}: expected valid arity, got {arity}"
+            )
+
+        # LAYER 2: Atom Check
+        for arg in args:
+            # Variables (starting with Uppercase) are allowed and don't need atom check
+            if not arg[0].isupper() and arg not in allowed_atoms:
+                # DIAGNOSTIC PRINT
+                print(f"DEBUG: Validation Failed!")
+                print(f"DEBUG: arg: {arg!r} (len: {len(arg)})")
+                print(f"DEBUG: arg bytes: {arg.encode('utf-8')}")
+                print(f"DEBUG: allowed_atoms sample: {list(allowed_atoms)[:5]}")
+                print(
+                    f"DEBUG: Is 'radio_failsafe' in allowed_atoms? {'radio_failsafe' in allowed_atoms}"
+                )
+                raise ValueError(f"Unknown Prolog atom: {arg!r}")
+
+        return f"{predicate}({', '.join(args)})"
+
+    # def make_goal(
+    #     self,
+    #     plan: dict[str, Any],
+    #     context: PipelineContext,
+    # ) -> str:
+
+    #     predicate = plan.get("predicate")
+    #     arguments = plan.get("arguments")
+
+    #     if not isinstance(predicate, str):
+    #         raise ValueError("Invalid predicate.")
+
+    #     if not isinstance(arguments, list):
+    #         raise ValueError("Invalid arguments.")
+
+    #     if not re.fullmatch(
+    #         r"[a-z][A-Za-z0-9_]*",
+    #         predicate,
+    #     ):
+    #         raise ValueError("Invalid predicate name.")
+
+    #     matching = [
+    #         signature
+    #         for signature in context.signatures
+    #         if (
+    #             signature["predicate"] == predicate
+    #             and signature["arity"] == len(arguments)
+    #         )
+    #     ]
+    #     if not matching:
+    #         raise ValueError(f"No allowed signature for {predicate}/{len(arguments)}.")
+
+    #     allowed_atoms = set(context.graph_atoms)
+    #     allowed_atoms.update(extract_prolog_atoms(context.graph_facts))
+
+    #     for artifact in context.rule_files:
+    #         source = artifact.prolog_path.read_text(encoding="utf-8")
+    #         allowed_atoms.update(extract_prolog_atoms(source))
+
+    #     rendered = [self._render_argument(item, allowed_atoms) for item in arguments]
+
+    #     if not rendered:
+    #         return predicate
+
+    #     return f"{predicate}({', '.join(rendered)})"
+
+    # def make_goal(self, plan: Any, context: dict) -> list[str]:
+    #     """
+    #     Compiles a plan of reasoning steps into a list of Prolog goals.
+    #     """
+    #     signatures = context.signatures
+    #     # We'll need allowed atoms for validation.
+    #     # Based on PipelineContext, they are in context.allowed_atoms
+    #     allowed_atoms = getattr(context, "allowed_atoms", set())
+
+    #     # Case 1: Plan is a dictionary (from create_plan)
+    #     if isinstance(plan, dict):
+    #         predicate = plan.get("predicate")
+    #         raw_args = plan.get("arguments", [])
+
+    #         if not predicate:
+    #             raise ValueError("Planner dictionary missing 'predicate'.")
+
+    #         # Render structured arguments (atoms, vars, numbers)
+    #         rendered_args = []
+    #         for arg in raw_args:
+    #             if isinstance(arg, dict):
+    #                 if "atom" in arg:
+    #                     rendered_args.append(arg["atom"])
+    #                 elif "var" in arg:
+    #                     rendered_args.append(arg["var"])
+    #                 elif "number" in arg:
+    #                     rendered_args.append(str(arg["number"]))
+    #                 else:
+    #                     raise ValueError(f"Invalid argument structure: {arg}")
+    #             else:
+    #                 # Fallback for unexpected types
+    #                 rendered_args.append(str(arg))
+
+    #         goal_str = f"{predicate}({', '.join(rendered_args)})"
+
+    #         # Validate the constructed goal using the existing logic
+    #         # We pass it as a list with one item to reuse the logic
+    #         return [self._render_argument(goal_str, signatures, allowed_atoms)]
+
+    #     # Case 2: Plan is a list of strings (natural language plan)
+    #     arguments = self._parse_plan_into_arguments(plan)
+    #     return [
+    #         self._render_argument(item, signatures, allowed_atoms) for item in arguments
+    #     ]
+
+    def make_goal(self, plan: Any, context: dict) -> str:
+        """
+        Compiles a plan of reasoning steps into a single Prolog goal string.
+        """
+        signatures = context.signatures
+        # We'll need allowed atoms for validation.
+        # Based on PipelineContext, they are in context.allowed_atoms
+        allowed_atoms = getattr(context, "allowed_atoms", set())
+
+        # Case 1: Plan is a dictionary (from create_plan)
+        if isinstance(plan, dict):
+            predicate = plan.get("predicate")
+            raw_args = plan.get("arguments", [])
+
+            if not predicate:
+                raise ValueError("Planner dictionary missing 'predicate'.")
+
+            # Render structured arguments (atoms, vars, numbers)
+            rendered_args = []
+            for arg in raw_args:
+                if isinstance(arg, dict):
+                    if "atom" in arg:
+                        rendered_args.append(arg["atom"])
+                    elif "var" in arg:
+                        rendered_args.append(arg["var"])
+                    elif "number" in arg:
+                        rendered_args.append(str(arg["number"]))
+                    else:
+                        raise ValueError(f"Invalid argument structure: {arg}")
+                else:
+                    # Fallback for unexpected types
+                    rendered_args.append(str(arg))
+
+            goal_str = f"{predicate}({', '.join(rendered_args)})"
+
+            # Validate the constructed goal using the existing logic
+            return self._render_argument(goal_str, signatures, allowed_atoms)
+
+        # Case 2: Plan is a list of strings (natural language plan)
+        arguments = self._parse_plan_into_arguments(plan)
+        if not arguments:
+            raise ValueError("No valid goals could be parsed from the plan.")
+
+        # Return the first goal as a string
+        return self._render_argument(arguments[0], signatures, allowed_atoms)

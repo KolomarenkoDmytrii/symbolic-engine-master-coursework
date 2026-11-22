@@ -124,54 +124,64 @@ def _top_level_arity(arguments: str) -> int:
 
 def dynamic_declaration(
     artifacts: list[Any],
-) -> str:
-
-    indicators: set[str] = set()
+) -> dict[str, str]:
+    # 1. Start with the system predicates that are used but not defined in rule files
+    indicators: set[str] = {"param_value/2"}
+    discontiguous_indicators: set[str] = {"param_value/2"}
 
     for artifact in artifacts:
-
         source = artifact.prolog_path.read_text(encoding="utf-8")
+        ensure_sources_have_no_module_declaration(source, artifact.prolog_path)
 
-        ensure_sources_have_no_module_declaration(
-            source,
-            artifact.prolog_path,
+        # Remove comments to avoid parsing them as rules
+        clean_source = re.sub(r"%[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
+
+        # Pattern to find predicates: lowercase name followed by optional (args)
+        # This is a simplified regex for demonstration; in a real scenario,
+        # a more robust parser might be needed for complex nested terms.
+        predicate_pattern = re.compile(r"([a-z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\))?")
+
+        # Split by clause (clauses end with '.')
+        clauses = re.findall(r"(?s)(.*?\.)", clean_source)
+
+        for clause in clauses:
+            # Find all potential predicates in the entire clause (head and body)
+            matches = predicate_pattern.findall(clause)
+
+            for predicate, arguments in matches:
+                # Skip if it's just a single character or looks like a keyword (optional refinement)
+                if not predicate:
+                    continue
+
+                # Calculate arity
+                # If arguments is empty string, arity is 0 (for predicates like 'my_pred.')
+                # If arguments has content, calculate arity using _top_level_arity
+                arity = (
+                    0
+                    if not arguments or not arguments.strip()
+                    else _top_level_arity(arguments)
+                )
+
+                # Special case: if the clause is a fact (no ':-'), the predicate is the head.
+                # If the clause is a rule, we want to collect everything.
+                indicator = f"{predicate}/{arity}"
+                indicators.add(indicator)
+                discontiguous_indicators.add(indicator)
+
+    # 2. Construct the Prolog strings
+    result = {}
+    if indicators:
+        result["dynamic"] = (
+            ":- dynamic " + ",\n           ".join(sorted(indicators)) + "."
+        )
+    if discontiguous_indicators:
+        result["discontiguous"] = (
+            ":- discontiguous "
+            + ",\n           ".join(sorted(discontiguous_indicators))
+            + "."
         )
 
-        # Declare rule heads dynamically.
-        source = re.sub(
-            r"%[^\n]*|/\*.*?\*/",
-            "",
-            source,
-            flags=re.DOTALL,
-        )
-
-        for clause in re.findall(
-            r"(?s)(.*?\.)",
-            source,
-        ):
-
-            head = clause.split(":-", 1)[0].strip()
-
-            match = re.match(
-                r"([a-z][A-Za-z0-9_]*)\s*(?:\((.*)\))?$",
-                head,
-                flags=re.DOTALL,
-            )
-
-            if not match:
-                continue
-
-            predicate = match.group(1)
-            arguments = match.group(2)
-
-            # Count top-level commas rather than all commas.
-            arity = 0 if arguments is None else _top_level_arity(arguments)
-            indicators.add(f"{predicate}/{arity}")
-
-    if not indicators:
-        return ""
-
-    return ":- dynamic " + ",\n           ".join(sorted(indicators)) + "."
+    return result
 
 
 def write_combined_program(
@@ -183,10 +193,12 @@ def write_combined_program(
 
     lines = []
 
-    declaration = dynamic_declaration(context.rule_files)
-
-    if declaration:
-        lines.append(declaration)
+    # Get both dynamic and discontiguous declarations
+    declarations = dynamic_declaration(context.rule_files)
+    if "dynamic" in declarations:
+        lines.append(declarations["dynamic"])
+    if "discontiguous" in declarations:
+        lines.append(declarations["discontiguous"])
 
     for artifact in context.rule_files:
 

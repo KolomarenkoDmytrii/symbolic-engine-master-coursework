@@ -326,15 +326,15 @@ def graph_atom_values(
 
 class GraphService:
 
-    def __init__(self, repository: Any, settings: ExtractionSettings):
+    def __init__(self, repository: Any, settings: Extractionsettings):
         self.repository = repository
         self.entity_labels = settings.entity_labels
         self.relation_labels = settings.relation_labels
         # This might be where the 500 is coming from if connection fails
         self.graph_data = {"nodes": [], "relations": []}
-        self.atoms: Set[str] = set()
+        self.atoms: set[str] = set()
 
-    async def search(self, query: str) -> Dict[str, Any]:
+    async def search(self, query: str) -> dict[str, Any]:
         """
         Performs a search in the knowledge graph.
         """
@@ -367,7 +367,7 @@ class GraphService:
             normalized, self.entity_labels, self.relation_labels
         )
 
-    def serialize(self, search_result: Dict[str, Any]) -> Dict[str, Any]:
+    def serialize(self, search_result: dict[str, Any]) -> dict[str, Any]:
         """
         Converts raw search results into the standardized GraphResponse format.
         This prevents Schema Validation 500 errors.
@@ -383,7 +383,7 @@ class GraphService:
             print(f"[GraphService] Serialization Error: {str(e)}")
             return {"nodes": [], "relations": []}
 
-    def get_atoms(self, graph_result: Dict[str, Any]) -> Set[str]:
+    def get_atoms(self, graph_result: dict[str, Any]) -> set[str]:
         """
         Extracts all unique atoms (identifiers) from the search result.
         """

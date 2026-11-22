@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import logging
 
 from fastapi import FastAPI
 
@@ -6,6 +7,8 @@ from .api.endpoints.execution import router as execution_router
 from .api.endpoints.graph import router as graph_router
 from .api.endpoints.rules import router as rules_router
 from .api.dependencies import close_services, initialize_services
+
+logging.basicConfig(level=logging.INFO)
 
 
 @asynccontextmanager

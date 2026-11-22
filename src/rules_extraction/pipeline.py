@@ -10,16 +10,18 @@ from ..config import RstSettings
 from ..docs.text_extraction import RstBlockExtractor, TextChunker
 from .compilation import atomic_write_json, atomic_write_text, render_prolog
 from .extraction import fallback_metadata, invoke_extractor, timed_invoke
-from .models import Rule
+
+# CLEANED: Only import the robust engine models
+from .models import PrologRule
 
 
 def _extract_chunks(
     source: Path,
     chunks: list[str],
     extractor: Any,
-) -> tuple[list[Rule], list[str], list[dict[str, Any]]]:
+) -> tuple[list[PrologRule], list[str], list[dict[str, Any]]]:
     """Extract rules and summaries, recording failures per chunk."""
-    all_rules: list[Rule] = []
+    all_rules: list[PrologRule] = []
     summaries: list[str] = []
     chunk_errors: list[dict[str, Any]] = []
 
@@ -28,33 +30,29 @@ def _extract_chunks(
 
         try:
             batch = invoke_extractor(extractor, chunk, label)
+            all_rules.extend(batch.rules)
+
+            summary = batch.summary.strip()
+            if summary:
+                summaries.append(summary)
         except Exception as exc:
             error_text = f"{type(exc).__name__}: {exc}"
             print(f"ERROR processing chunk {label}: {error_text}", file=sys.stderr)
             chunk_errors.append({"chunk": index, "error": error_text})
             continue
 
-        all_rules.extend(batch.rules)
-        summary = batch.summary.strip()
-        if summary:
-            summaries.append(summary)
-
     return all_rules, summaries, chunk_errors
 
 
-def _deduplicate_rules(all_rules: list[Rule]) -> list[Rule]:
-    """Deduplicate rules by their rendered Prolog clause."""
-    unique_rules: dict[str, Rule] = {}
+def _deduplicate_rules(all_rules: list[PrologRule]) -> list[PrologRule]:
+    """Deduplicate rules by their full rendered Prolog clause."""
+    unique_rules: dict[str, PrologRule] = {}
 
     for rule in all_rules:
-        for alternative in rule.alternatives:
-            single_rule = Rule(
-                head=rule.head,
-                alternatives=[alternative],
-                evidence=rule.evidence,
-            )
-            clause = render_prolog([single_rule])
-            unique_rules.setdefault(clause, single_rule)
+        # We use the full rendered clause as the unique key
+        clause = render_prolog([rule]).strip()
+        if clause not in unique_rules:
+            unique_rules[clause] = rule
 
     return list(unique_rules.values())
 
@@ -64,7 +62,7 @@ def _generate_metadata(
     relative_path: str,
     summaries: list[str],
     metadata_chain: Any,
-):
+) -> Any:
     """Generate metadata, falling back if the metadata chain fails."""
     summary_text = "\n".join(f"- {summary}" for summary in summaries)
     if not summary_text:
@@ -93,7 +91,7 @@ def _build_provenance(
     source_hash: str,
     metadata: Any,
     status: str,
-    rules: list[Rule],
+    rules: list[PrologRule],
     summaries: list[str],
     chunk_errors: list[dict[str, Any]],
     output_path: Path,
@@ -135,6 +133,7 @@ def process_file(
         chunks,
         extractor,
     )
+
     rules = _deduplicate_rules(all_rules)
     metadata = _generate_metadata(
         source,
@@ -148,7 +147,13 @@ def process_file(
 
     provenance_path = Path(f"{output_path}.json")
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
-    status = "partial" if chunk_errors and chunks else "complete"
+    status = "complete"
+    if chunk_errors and not rules:
+        status = "failed"
+    elif chunk_errors:
+        status = "partial"
+    else:
+        status = "complete"
 
     provenance = _build_provenance(
         relative_path=relative_path,

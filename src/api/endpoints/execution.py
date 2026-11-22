@@ -28,6 +28,7 @@ async def execute_query(
         return ExecutionResponse.model_validate(result)
 
     except ValueError as exc:
+        logger.exception(f"ValueError while executing query {exc}")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     except RuntimeError as exc:

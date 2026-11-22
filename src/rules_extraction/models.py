@@ -1,173 +1,142 @@
 from __future__ import annotations
 
-from typing import ClassVar
-
 import re
-# from typing import Sequence
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    # ValidationError,
-    field_validator,
-    model_validator,
-)
+from typing import List, Optional, Any
 
-from ..config import extraction_settings
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-# Deliberately limited Prolog term syntax: lowercase atoms, uppercase/underscore variables, and integer terms.
+# --- Constants ---
 ATOM_RE = re.compile(r"^[a-z][A-Za-z0-9_]*$")
 VARIABLE_RE = re.compile(r"^[A-Z_][A-Za-z0-9_]*$")
 INTEGER_RE = re.compile(r"^-?\d+$")
 
-# ENTITY_PREDICATES = {
-#     "failsafe_mechanism",
-#     "failsafe_trigger",
-#     "failsafe_action",
-#     "flight_mode",
-#     "parameter",
-#     "vehicle_component",
-#     "sensor",
-#     "estimator",
-#     "communication_link",
-#     "mission_command",
-#     "configuration_value",
-#     "threshold",
-#     "timeout",
-#     "vehicle_state",
-# }
-
-# RELATION_PREDICATES = {
-#     "triggered_by",
-#     "monitors",
-#     "configured_by",
-#     "takes_action",
-#     "switches_to",
-#     "falls_back_to",
-#     "bypassed_by",
-#     "applies_to",
-#     "requires",
-#     "remains_in",
-#     "clears_when",
-#     "modifies",
-# }
-
-# CANONICAL_ARITY = {
-#     **{predicate: 1 for predicate in ENTITY_PREDICATES},
-#     **{predicate: 2 for predicate in RELATION_PREDICATES},
-#     "param_value": 2,
-# }
+# --- The Engine ---
 
 
-class Goal(BaseModel):
-    """Represents a canonical domain predicate, e.g. sensor(X) or monitors(X, Y)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    canonical_arity: ClassVar[dict[str, int]] = {
-        **{predicate: 1 for predicate in extraction_settings.entity_labels},
-        **{predicate: 2 for predicate in extraction_settings.relation_labels},
-        "param_value": 2,
-    }
-
-    predicate: str
-    args: list[str]
-
-    @field_validator("predicate")
-    @classmethod
-    def validate_predicate(cls, value: str) -> str:
-        """Validate that the predicate belongs to the canonical vocabulary."""
-        if value not in cls.canonical_arity:
-            raise ValueError(f"Predicate is not in the canonical vocabulary: {value!r}")
-        return value
-
-    @field_validator("args")
-    @classmethod
-    def validate_arguments(cls, values: list[str]) -> list[str]:
-        """Validate that each argument conforms to supported Prolog term syntax."""
-        for value in values:
-            if not (
-                ATOM_RE.fullmatch(value)
-                or VARIABLE_RE.fullmatch(value)
-                or INTEGER_RE.fullmatch(value)
-            ):
-                raise ValueError(f"Unsupported Prolog term: {value!r}")
-        return values
+class PrologTerm(BaseModel):
+    value: str
+    is_variable: bool = False
 
     @model_validator(mode="after")
-    def validate_arity(self) -> Goal:
-        """Validate that the number of arguments matches the canonical arity for the predicate."""
-        expected = self.canonical_arity[self.predicate]
-        if len(self.args) != expected:
+    def validate_term_format(self) -> "PrologTerm":
+        value = self.value
+
+        if INTEGER_RE.fullmatch(value):
+            is_variable = False
+        elif VARIABLE_RE.fullmatch(value):
+            is_variable = True
+        elif ATOM_RE.fullmatch(value):
+            is_variable = False
+        else:
             raise ValueError(
-                f"{self.predicate}/{expected} requires {expected} argument(s); "
-                f"got {len(self.args)}."
+                f"Invalid Prolog term {value!r}: expected an atom, variable, or integer."
+            )
+
+        # Derive this rather than trusting a value supplied by the model.
+        self.is_variable = is_variable
+        return self
+
+
+class PrologPredicate(BaseModel):
+    name: str
+    args: List[PrologTerm]
+
+    @model_validator(mode="before")
+    @classmethod
+    def ensure_args_are_terms(cls, data: Any) -> Any:
+        # Avoid mutating a dictionary owned by the caller.
+        if not isinstance(data, dict):
+            return data
+
+        data = dict(data)
+        args = data.get("args")
+
+        if isinstance(args, list):
+            data["args"] = [
+                {"value": arg} if isinstance(arg, str) else arg for arg in args
+            ]
+
+        return data
+
+    @model_validator(mode="after")
+    def validate_predicate_name(self) -> "PrologPredicate":
+        if not ATOM_RE.fullmatch(self.name):
+            raise ValueError(
+                f"Invalid Prolog predicate name {self.name!r}: "
+                "expected a lowercase atom."
             )
         return self
 
 
-class Rule(BaseModel):
-    """Represents a Horn-clause rule with disjunction of conjunctions in the body."""
+class PrologRuleAlternative(BaseModel):
+    predicates: List[PrologPredicate] = Field(default_factory=list)
+    description: Optional[str] = None
 
-    model_config = ConfigDict(extra="forbid")
 
-    head: Goal
-    alternatives: list[list[Goal]]
+class PrologRule(BaseModel):
+    head: PrologPredicate
+    alternatives: List[PrologRuleAlternative]
     evidence: str
 
-    @field_validator("evidence")
-    @classmethod
-    def validate_evidence(cls, value: str) -> str:
-        """Ensure that supporting source evidence is provided and non-empty."""
-        value = value.strip()
-        if not value:
-            raise ValueError("Each rule needs supporting source evidence.")
-        return value
-
     @model_validator(mode="after")
-    def validate_rule(self) -> Rule:
-        """Validate rule structure and the head-variable binding requirement."""
-        if not self.alternatives:
-            raise ValueError("A rule needs at least one alternative.")
+    def validate_logic(self) -> "PrologRule":
+        head_vars = {arg.value for arg in self.head.args if arg.is_variable}
 
-        head_variables = {
-            arg for arg in self.head.args if VARIABLE_RE.fullmatch(arg) and arg != "_"
-        }
+        if "_" in head_vars:
+            raise ValueError("A head argument cannot be the anonymous variable '_'.")
 
-        for index, conjunction in enumerate(self.alternatives):
-            if not conjunction:
-                raise ValueError(
-                    f"Alternative {index + 1} must contain at least one goal."
-                )
+        if head_vars and not self.alternatives:
+            raise ValueError("A rule with head variables must have a body alternative.")
 
-            body_variables = {
-                arg
-                for goal in conjunction
-                for arg in goal.args
-                if VARIABLE_RE.fullmatch(arg) and arg != "_"
+        for index, alternative in enumerate(self.alternatives):
+            body_vars = {
+                arg.value
+                for predicate in alternative.predicates
+                for arg in predicate.args
+                if arg.is_variable
             }
+            missing = head_vars - body_vars
 
-            if not head_variables.issubset(body_variables):
+            if missing:
                 raise ValueError(
-                    f"Every variable in the rule head must appear in "
-                    f"alternative {index + 1}."
+                    f"Alternative {index + 1} does not bind head variables: "
+                    f"{sorted(missing)}"
                 )
+
+        # An empty body is equivalent to a fact. Avoid ambiguous mixtures
+        # of an empty branch and other branches.
+        empty_branches = [
+            i
+            for i, alternative in enumerate(self.alternatives)
+            if not alternative.predicates
+        ]
+        if empty_branches and len(self.alternatives) > 1:
+            raise ValueError(
+                "An empty alternative makes the whole rule a fact; "
+                "remove the other alternatives."
+            )
 
         return self
 
 
+# --- The API/Pipeline Interface ---
+
+
 class RuleBatch(BaseModel):
-    """Container model for a batch of extracted rules and source summary."""
+    """The ONLY valid container for extracted rules."""
 
     model_config = ConfigDict(extra="forbid")
-
     summary: str
-    rules: list[Rule]
+    rules: List[PrologRule]
 
 
 class DocumentMetadata(BaseModel):
-    """Container model for document description and domain metadata."""
-
-    model_config = ConfigDict(extra="forbid")
-
     description: str
     domain: str
+
+
+class RuleIR(BaseModel):
+    rule_name: str
+    head: str
+    body: List[Any]
+    raw_source_text: str
