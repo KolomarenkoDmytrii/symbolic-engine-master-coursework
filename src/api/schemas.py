@@ -1,8 +1,47 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator
+
+
+class Goal(BaseModel):
+    """Represents a structured Prolog goal: predicate(arg1, arg2)."""
+
+    predicate: str = Field(
+        ..., description="The name of the Prolog predicate (lowercase)."
+    )
+    arguments: list[str | int | float] = Field(
+        default_factory=list, description="List of arguments."
+    )
+
+    def to_prolog_string(self) -> str:
+        """Converts the goal object into a valid Prolog string."""
+        args_str = ", ".join(map(str, self.arguments))
+        return f"{self.predicate}({args_str})"
+
+
+class ReasoningRequest(BaseModel): # TODO needs propably to accept relationships too
+    """The complete request for the reasoning engine."""
+
+    # The specific rule set that the LLM selected via /rules/select
+    rule_set_id: str = Field(
+        ..., description="The ID of the rule set to be used for this reasoning."
+    )
+
+    goal: Goal = Field(..., description="The logical goal to execute.")
+    facts: dict[str, Any] = Field( 
+        default_factory=dict, description="Key-value pairs to inject as facts."
+    )
+    history: Optional[list[dict[str, str]]] = Field(default_factory=list)
+
+
+class ReasoningResponse(BaseModel):
+    """The structured result of the reasoning process."""
+
+    status: str
+    result: Optional[Any] = None
+    message: Optional[str] = None
 
 
 class HistoryMessage(BaseModel):

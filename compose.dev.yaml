@@ -1,10 +1,22 @@
 services:
   reasoning-service:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: ardupilot-expert/core-service:local
     # Keep the container alive for editing/debugging instead of starting the app.
     command: ["sleep", "infinity"]
-    working_dir: /workspaces/reasoning-service
+    working_dir: /app
     environment:
       LANG: "C.UTF-8"
       LC_ALL: "C.UTF-8"
+    userns_mode: "keep-id:uid=2000,gid=2000"
     volumes:
-      - .:/workspaces/reasoning-service:Z
+      - .:/app:Z
+      # - ./venv:/opt/venv:Z
+      - venv_data:/app/venv
+    dns:
+      - 1.1.1.1
+
+volumes:
+  venv_data:

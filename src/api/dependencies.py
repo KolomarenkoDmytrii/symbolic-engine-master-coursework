@@ -3,6 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import inspect
 from typing import Any
+import logging
+from pathlib import Path
+import json
 
 from fastapi import HTTPException, Request
 
@@ -18,6 +21,14 @@ from .services import (
 )
 
 from ..config import api_settings, extraction_settings
+
+logger = logging.getLogger(__name__)
+
+# Global cache for the singleton and the rule index
+_prolog_service_instance: PrologService | None = None
+_rule_index_cache: Dict[str, str] = {}
+
+INDEX_PATH = Path("data/rules/index.json")
 
 
 @dataclass
@@ -51,7 +62,8 @@ def create_services() -> Services:
 
     facts = FactService(llm)
     planning = PlanningService(llm)
-    prolog = PrologService(timeout_seconds=20)
+    # prolog = PrologService(timeout_seconds=20)
+    prolog = get_prolog_service()
     answer = AnswerService(llm)
 
     pipeline = PipelineService(
@@ -132,3 +144,87 @@ def get_graph_service(request: Request) -> GraphService:
 
 def get_rule_service(request: Request) -> RuleService:
     return _get_services(request).rules
+
+
+# def _load_rule_index() -> dict[str, str]:
+#     """
+#     Reads the index.json and creates a mapping from
+#     rule_set_id (slug) to absolute prolog_path.
+#     """
+#     mapping = {}
+#     if not INDEX_PATH.exists():
+#         logger.error(f"Rule index not found at {INDEX_PATH}")
+#         return mapping
+
+#     try:
+#         with open(INDEX_PATH, "r") as f:
+#             data = json.load(f)
+#             for entry in data:
+#                 # The rule_set_id is the filename without extension
+#                 # (e.g., 'deadreckoning-failsafe' from 'deadreckoning-failsafe.pl')
+#                 # We extract it from the prolog_path to be precise.
+#                 full_path = entry.get("prolog_path")
+#                 if full_path:
+#                     p = Path(full_path)
+#                     rule_id = p.stem  # e.g., 'deadreckoning-failsafe'
+#                     mapping[rule_id] = str(p)
+
+#                     # ADDED: Also map the .rst version to support clients
+#                     # that use the original source extension in their requests.
+#                     mapping[f"{rule_id}.rst"] = str(p)
+
+#         logger.info(f"Loaded {len(mapping)} rule sets from index.")
+#     except Exception as e:
+#         logger.error(f"Failed to load rule index: {e}")
+
+
+#     return mapping
+def _load_rule_index() -> dict[str, str]:
+    """
+    Reads the index.json and creates a mapping from
+    rule_set_id (stem) to absolute prolog_path.
+    """
+    mapping = {}
+    if not INDEX_PATH.exists():
+        logger.error(f"Rule index not found at {INDEX_PATH}")
+        return mapping
+
+    try:
+        with open(INDEX_PATH, "r") as f:
+            data = json.load(f)
+            for entry in data:
+                full_path = entry.get("prolog_path")
+                if full_path:
+                    p = Path(full_path)
+                    # Only store the stem (e.g., 'radio-failsafe')
+                    # This creates a clean, single source of truth for IDs
+                    mapping[p.stem] = str(p)
+
+        logger.info(f"Loaded {len(mapping)} rule sets from index.")
+    except Exception as e:
+        logger.error(f"Failed to load rule index: {e}")
+
+    return mapping
+
+
+def get_prolog_service() -> PrologService:
+    """
+    Dependency provider for the PrologService.
+    Uses a singleton pattern and pre-loads the rule index for fast lookups.
+    """
+    global _prolog_service_instance, _rule_index_cache
+
+    # 1. Load index if not already loaded
+    if not _rule_index_cache:
+        _rule_index_cache = _load_rule_index()
+
+    # 2. Initialize service singleton if not already initialized
+    if _prolog_service_instance is None:
+        try:
+            # We pass the index cache to the service so it can resolve paths
+            _prolog_service_instance = PrologService(rule_index=_rule_index_cache)
+        except Exception as e:
+            logger.error(f"Critical: Failed to initialize Prolog Engine: {e}")
+            raise RuntimeError(f"Prolog Engine Initialization Failed: {e}")
+
+    return _prolog_service_instance

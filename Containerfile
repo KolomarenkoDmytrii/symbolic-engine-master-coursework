@@ -19,13 +19,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
               /usr/lib/swi-prolog/lib/x86_64-linux/libswipl.so \
     && rm -rf /var/lib/apt/lists/*
 
+RUN groupadd --gid 2000 symb \
+    && useradd --uid 2000 --gid 2000 --create-home symb
 WORKDIR /app
+RUN chown symb:symb /app
+# RUN mkdir /opt/venv && chown symb:symb /opt/venv
+USER symb
 
 COPY requirements.txt .
 
-ENV VIRTUAL_ENV=/opt/venv
+ENV VIRTUAL_ENV=/app/venv
 RUN python3 -m venv "$VIRTUAL_ENV"
-ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 
 ENV CFLAGS="-std=gnu17"
 RUN python -m pip install --no-cache-dir --upgrade pip \

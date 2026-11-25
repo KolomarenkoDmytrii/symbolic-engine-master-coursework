@@ -21,7 +21,6 @@ from ..config import extraction_settings
 from .models import DocumentMetadata, RuleBatch, RuleIR
 from .compilation import atomic_write_json, atomic_write_text, render_prolog
 
-
 logger = logging.getLogger(__name__)
 
 EXTRACTION_SYSTEM_PROMPT = f"""
@@ -186,6 +185,10 @@ def invoke_extractor(
             return result
 
         except LengthFinishReasonError as exc:
+            completion = exc.completion
+            choice = completion.choices[0]
+            logger.error("finish_reason=%s", choice.finish_reason)
+            logger.error("partial_content=%r", (choice.message.content or "")[:60000])
             print(f"Length limit reached for {label}: {exc}", file=sys.stderr)
             raise
 
@@ -222,11 +225,11 @@ def build_chains(
         base_url=base_url,
         api_key=api_key,
         model=model_name,
-        temperature=0,
+        temperature=0,  # 0
         timeout=720,
         max_retries=3,
-        # max_tokens=max_tokens,
-        streaming=False,
+        max_tokens=max_tokens,
+        # streaming=True,
     )
 
     # The extractor uses RuleBatch (which contains Rule objects via the Bridge)
@@ -256,20 +259,47 @@ def build_chains(
     return extractor, metadata_chain
 
 
+# def extract_rules_from_docs(docs_dir: Path, settings: Any) -> list[str]:
+#     all_compiled_rules: list[str] = []
+#     doc_files = sorted(docs_dir.glob("**/*.rst"))
+
+
+#     for doc_path in doc_files:
+#         text = doc_path.read_text(encoding="utf-8")
+#         try:
+#             batch = invoke_extractor(settings.extractor, text, f"doc:{doc_path.name}")
+#             # Now batch.rules contains PrologRule objects directly
+#             for rule in batch.rules:
+#                 compiled_clause = render_prolog([rule])
+#                 all_compiled_rules.append(compiled_clause.strip())
+#         except Exception as e:
+#             logger.error(f"Failed: {e}")
+#     return all_compiled_rules
 def extract_rules_from_docs(docs_dir: Path, settings: Any) -> list[str]:
-    all_compiled_rules: list[str] = []
+    """Extracts rules and groups them by predicate to avoid Prolog discontiguous warnings."""
+    # Use a dictionary to group rules by their head predicate name
+    grouped_rules = defaultdict(list)
     doc_files = sorted(docs_dir.glob("**/*.rst"))
 
     for doc_path in doc_files:
         text = doc_path.read_text(encoding="utf-8")
         try:
             batch = invoke_extractor(settings.extractor, text, f"doc:{doc_path.name}")
-            # Now batch.rules contains PrologRule objects directly
             for rule in batch.rules:
-                compiled_clause = render_prolog([rule])
-                all_compiled_rules.append(compiled_clause.strip())
+                # Group by the head predicate name
+                head_name = rule.head.name
+                grouped_rules[head_name].append(rule)
         except Exception as e:
             logger.error(f"Failed: {e}")
+
+    # Now flatten the grouped rules into a list of compiled Prolog strings
+    all_compiled_rules: list[str] = []
+    for predicate_name in sorted(grouped_rules.keys()):
+        rules_for_pred = grouped_rules[predicate_name]
+        # Render all rules for this predicate together
+        compiled_clause = render_prolog(rules_for_pred)
+        all_compiled_rules.append(compiled_clause.strip())
+
     return all_compiled_rules
 
 

@@ -9,8 +9,9 @@ python-dotenv
 pydantic
 langchain
 langchain-openai
-langchain-prolog
+#langchain-prolog #?
 langchain-community
 rank-bm25
 uvicorn
 fastapi
+pyswip
