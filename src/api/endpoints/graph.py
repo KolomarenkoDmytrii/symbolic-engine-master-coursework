@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from ..schemas import (
     GraphSearchRequest,
 )
 from ..services.graph_service import GraphService
-from ...config import DOCS_DIR, extraction_settings
+from ...config import DOCS_DIR, RstSettings, extraction_settings
 from ...facts_extraction.extraction import extract_facts
 from ...docs.text_extraction import RstTextExtractor
 
@@ -46,25 +47,27 @@ async def _call_maybe_async(func: Any, *args: Any, **kwargs: Any) -> Any:
 async def _run_graph_extraction(
     service: GraphService,
     docs_dir: Path,
-) -> dict[str, Any]:
-    """Trigger knowledge graph extraction from DOCS_DIR via GraphService."""
-    # if hasattr(service, "extract") and callable(service.extract):
-    #     params = inspect.signature(service.extract).parameters
-    #     if "docs_dir" in params:
-    #         return await _call_maybe_async(service.extract, docs_dir=docs_dir)
-    #     return await _call_maybe_async(service.extract)
+) -> list[str]:
+    """Trigger knowledge graph extraction from DOCS_DIR."""
+    rst_settings = RstSettings()
+    output_dir = Path("./output")
 
-    # if hasattr(service, "get_state") and callable(service.get_state):
-    #     return await _call_maybe_async(service.get_state)
-
-    # return await service.search("")
-    return await _call_maybe_async(
+    # Запускаємо синхронну extract_facts у окремому потоці, щоб не блокувати FastAPI event loop
+    merged_path = await asyncio.to_thread(
         extract_facts,
-        docs_dir=docs_dir,
-        output_json=Path("./output/facts.json"),
+        docs_root=docs_dir,
         settings=extraction_settings,
-        extractor=RstTextExtractor(),
+        rst_settings=rst_settings,
+        output_dir=output_dir,
     )
+
+    # Повертаємо список оброблених файлів (або шлях до результату) для GraphExtractionResponse
+    parts_dir = output_dir / "parts"
+    if parts_dir.exists():
+        return [
+            p.stem.replace("__", "/") + ".rst" for p in sorted(parts_dir.glob("*.json"))
+        ]
+    return [str(merged_path)]
 
 
 @router.post("/query", response_model=GraphResponse)
@@ -123,15 +126,19 @@ async def extract_graph_endpoint(
         return {"processed_files": processed_files}
 
     except LookupError as exc:
+        traceback.print_exc()
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     except ValueError as exc:
+        traceback.print_exc()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     except HTTPException:
+        traceback.print_exc()
         raise
 
     except Exception as exc:
+        traceback.print_exc()
         raise HTTPException(
             status_code=500,
             detail="Knowledge graph extraction failed.",

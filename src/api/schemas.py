@@ -4,24 +4,37 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 
+# class Goal(BaseModel):
+#     """Represents a structured Prolog goal: predicate(arg1, arg2)."""
+
+#     predicate: str = Field(
+#         ..., description="The name of the Prolog predicate (lowercase)."
+#     )
+#     arguments: list[str | int | float] = Field(
+#         default_factory=list, description="List of arguments."
+#     )
+
+#     def to_prolog_string(self) -> str:
+#         """Converts the goal object into a valid Prolog string."""
+#         args_str = ", ".join(map(str, self.arguments))
+#         return f"{self.predicate}({args_str})"
+
 
 class Goal(BaseModel):
-    """Represents a structured Prolog goal: predicate(arg1, arg2)."""
+    """Represents a structured Prolog goal mirroring a Graph Triple: predicate(subject, object)."""
 
     predicate: str = Field(
-        ..., description="The name of the Prolog predicate (lowercase)."
+        ..., description="The relationship label/predicate name (lowercase)."
     )
-    arguments: list[str | int | float] = Field(
-        default_factory=list, description="List of arguments."
+    subject: str | int | float = Field(
+        ..., description="The starting entity (Subject) of the relationship."
+    )
+    object: str | int | float = Field(
+        ..., description="The target entity (Object) of the relationship."
     )
 
-    def to_prolog_string(self) -> str:
-        """Converts the goal object into a valid Prolog string."""
-        args_str = ", ".join(map(str, self.arguments))
-        return f"{self.predicate}({args_str})"
 
-
-class ReasoningRequest(BaseModel): # TODO needs propably to accept relationships too
+class ReasoningRequest(BaseModel):  # TODO needs propably to accept relationships too
     """The complete request for the reasoning engine."""
 
     # The specific rule set that the LLM selected via /rules/select
@@ -30,7 +43,7 @@ class ReasoningRequest(BaseModel): # TODO needs propably to accept relationships
     )
 
     goal: Goal = Field(..., description="The logical goal to execute.")
-    facts: dict[str, Any] = Field( 
+    facts: dict[str, Any] = Field(
         default_factory=dict, description="Key-value pairs to inject as facts."
     )
     history: Optional[list[dict[str, str]]] = Field(default_factory=list)

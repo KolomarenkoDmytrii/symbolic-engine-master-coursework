@@ -33,26 +33,44 @@ Translate statements in the source into structured Horn-clause rules.
 - Use only information explicitly stated or logically entailed by the source text.
 - Do not invent conditions, consequences, or relationships.
 
+
 ## 2. JSON Structure (Semantic Guidance)
+
 The output must follow the schema provided by the system. Ensure:
-- **Head**: Contains a `name` (string) and `args` (list of strings).
+- **Head**: Contains a `name` (string) and `args` (list of exactly TWO strings).
 - **Alternatives**: A list of lists. Each inner list is a conjunction (AND) of predicates.
 - **Predicates**: Each predicate object must have a `name` and `args`.
 - **Evidence**: A short, exact quotation supporting the rule.
 - Follow the supplied JSON schema exactly. Predicate arguments are PrologTerm
   values; do not put a variable name in the predicate's name field.
 - Predicate names must be lowercase names from the listed vocabulary.
-- Use only the configured arity for each predicate.
+- Use only the configured arity for body predicates.
+- EVERY rule head MUST be binary (arity 2).
+- Unary predicates MUST NEVER appear in rule heads.
+- Unary predicates MAY appear in rule bodies when appropriate.
+- Do not invent additional arguments or relationships merely to satisfy the
+  binary-head requirement.
+- If a source statement cannot be represented using an available binary
+  predicate as its head without inventing information, do not extract it.
 - Every variable in the head must occur in the body of every alternative.
 - Do not output operators, parentheses, or complete Prolog text as term values.
 
 ## 3. Variable & Atom Convention
+
 - **Variables**: Use Uppercase or Underscore (e.g., `X`, `FlightMode`, `_Temp`).
 - **Atoms**: Use lowercase snake_case (e.g., `land`, `rtl`, `low_voltage`).
-- **Head-Variable Binding**: Every variable introduced in the `head` MUST appear in every `alternative` in the `alternatives` list.
+- **Head-Variable Binding**: Every variable introduced in the `head` MUST
+  appear in every `alternative` in the `alternatives` list.
 
 ## 4. Predicate Vocabulary
+
 Use ONLY the following predicates:
+
+### Rule heads (arity 2 ONLY):
+{", ".join(f"{p}/2" for p in extraction_settings.relation_labels)}
+- `param_value/2`
+
+### Rule body predicates:
 
 Unary entity predicates (arity 1):
 {", ".join(f"{p}/1" for p in extraction_settings.entity_labels)}.
@@ -61,7 +79,13 @@ Binary relation predicates (arity 2):
 {", ".join(f"{p}/2" for p in extraction_settings.relation_labels)}.
 
 Configuration predicate:
-- `param_value/2`: first argument is the parameter name; second is the value.
+- `param_value/2`: first argument is the parameter name;
+  second is the value.
+
+IMPORTANT:
+- Rule heads MUST use predicates from the binary rule-head vocabulary.
+- Entity predicates with arity 1 are BODY-ONLY.
+- Never use an entity predicate as a rule head.
 """
 
 EXTRACTION_PROMPT = ChatPromptTemplate.from_messages(
@@ -117,47 +141,67 @@ def format_validation_error(exc: Exception) -> str:
 
 
 def validate_rule_vocabulary(batch: RuleBatch) -> None:
-    """Reject predicates that are not in the configured vocabulary."""
-    allowed: dict[str, int] = {}
+    """Validate predicate vocabulary and enforce binary rule heads."""
+
+    body_allowed: dict[str, int] = {}
 
     for name in extraction_settings.entity_labels:
-        allowed[name] = 1
+        body_allowed[name] = 1
 
     for name in extraction_settings.relation_labels:
-        if name in allowed and allowed[name] != 2:
+        if name in body_allowed and body_allowed[name] != 2:
             raise ValueError(
                 f"Predicate {name!r} is configured with conflicting arities."
             )
-        allowed[name] = 2
+        body_allowed[name] = 2
 
-    if "param_value" in allowed and allowed["param_value"] != 2:
+    if "param_value" in body_allowed and body_allowed["param_value"] != 2:
         raise ValueError(
             "Predicate 'param_value' conflicts with the configured vocabulary."
         )
-    allowed["param_value"] = 2
+
+    body_allowed["param_value"] = 2
+
+    # Only binary predicates can appear in rule heads.
+    head_allowed = {name for name, arity in body_allowed.items() if arity == 2}
 
     for rule_index, rule in enumerate(batch.rules, start=1):
-        predicates = [rule.head]
-        predicates.extend(
-            predicate
-            for alternative in rule.alternatives
-            for predicate in alternative.predicates
-        )
 
-        for predicate in predicates:
-            expected_arity = allowed.get(predicate.name)
-            if expected_arity is None:
-                raise ValueError(
-                    f"Rule {rule_index}: predicate {predicate.name!r} "
-                    "is not in the configured vocabulary."
-                )
+        # Validate rule head separately.
+        head = rule.head
 
-            actual_arity = len(predicate.args)
-            if actual_arity != expected_arity:
-                raise ValueError(
-                    f"Rule {rule_index}: predicate {predicate.name}/{actual_arity} "
-                    f"has the wrong arity; expected /{expected_arity}."
-                )
+        if head.name not in head_allowed:
+            raise ValueError(
+                f"Rule {rule_index}: predicate {head.name!r} "
+                "is not allowed in a rule head. "
+                "Rule heads must use binary predicates."
+            )
+
+        if len(head.args) != 2:
+            raise ValueError(
+                f"Rule {rule_index}: head predicate "
+                f"{head.name}/{len(head.args)} has the wrong arity; "
+                "expected /2."
+            )
+
+        # Validate body predicates using the original vocabulary.
+        for alternative in rule.alternatives:
+            for predicate in alternative.predicates:
+
+                expected_arity = body_allowed.get(predicate.name)
+
+                if expected_arity is None:
+                    raise ValueError(
+                        f"Rule {rule_index}: predicate {predicate.name!r} is not in the configured vocabulary."
+                    )
+
+                actual_arity = len(predicate.args)
+
+                if actual_arity != expected_arity:
+                    raise ValueError(
+                        f"Rule {rule_index}: predicate {predicate.name}/{actual_arity} has the wrong arity; "
+                        f"expected /{expected_arity}."
+                    )
 
 
 def invoke_extractor(
@@ -205,7 +249,10 @@ def invoke_extractor(
                 "1. Ensure all head variables appear in every alternative.\n"
                 "2. Use only lowercase_snake_case for atoms.\n"
                 "3. Use uppercase for variables.\n"
-                "4. Check arity (number of arguments) for predicates."
+                "4. Every rule head MUST have exactly two arguments.\n"
+                "5. Rule heads MUST use binary predicates only.\n"
+                "6. Unary entity predicates are allowed ONLY in rule bodies.\n"
+                "7. Check body predicate arities against the configured vocabulary."
             )
 
     raise RuntimeError("Extractor retry loop exited unexpectedly.")

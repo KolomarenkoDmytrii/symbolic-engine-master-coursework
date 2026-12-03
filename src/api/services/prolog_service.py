@@ -1,107 +1,31 @@
 from __future__ import annotations
 
-from typing import Any
-
-import asyncio
+import logging
 import multiprocessing
+import os
+import queue
 import re
 import tempfile
-import traceback
-import logging
 from pathlib import Path
+from typing import Any
 
-# from langchain_prolog import (
-#     PrologConfig,
-#     PrologRunnable,
-# )
 from pyswip import Prolog
 
-from ...data_models import PipelineContext
-from .prolog_syntax import safe_atom
-from ..schemas import ReasoningRequest, ReasoningResponse, Goal
+from ..schemas import ReasoningRequest, ReasoningResponse
 
 MAX_RETURNED_SOLUTIONS = 10
-PROLOG_TIME_LIMIT_SECONDS = 20.0
-
+PROLOG_TIME_LIMIT_SECONDS = 40.0
 
 logger = logging.getLogger(__name__)
 
-
-# def safe_atom(value: str) -> str:
-
-#     escaped = []
-
-#     for char in value:
-
-#         codepoint = ord(char)
-
-#         if char == "\\":
-#             escaped.append("\\\\")
-
-#         elif char == "'":
-#             escaped.append("''")
-
-#         elif char == "\n":
-#             escaped.append("\\n")
-
-#         elif char == "\r":
-#             escaped.append("\\r")
-
-#         elif char == "\t":
-#             escaped.append("\\t")
-
-#         elif codepoint < 32 or codepoint == 127:
-#             escaped.append(f"\\x{codepoint:x}\\")
-
-#         else:
-#             escaped.append(char)
-
-#     return "'" + "".join(escaped) + "'"
+# "spawn" starts a brand-new interpreter, so each child imports pyswip and
+# creates its own Prolog engine. Forked children would inherit the parent's
+# already-loaded global database, which defeats the isolation.
+_SPAWN = multiprocessing.get_context("spawn")
 
 
-def normalize_prolog_result(result: Any) -> dict[str, Any]:
-    """
-    Ensures the result is ALWAYS a JSON-serializable dictionary.
-    This prevents 500 errors during FastAPI response serialization.
-    """
-    if result is False or result is None or result == []:
-        return {
-            "status": "failure",
-            "result": False,
-            "truncated": False,
-        }
-
-    if isinstance(result, list):
-        return {
-            "status": "success",
-            "result": result[:MAX_RETURNED_SOLUTIONS],
-            "truncated": len(result) > MAX_RETURNED_SOLUTIONS,
-        }
-
-    # If it's a custom object, try to convert to dict, otherwise stringify
-    if hasattr(result, "__dict__"):
-        return {
-            "status": "success",
-            "result": result.__dict__,
-            "truncated": False,
-        }
-
-    return {
-        "status": "success",
-        "result": str(result),
-        "truncated": False,
-    }
-
-
-def ensure_sources_have_no_module_declaration(
-    source: str,
-    path: Path,
-) -> None:
-
-    if re.search(
-        r"(?m)^\s*:-\s*module\s*\(",
-        source,
-    ):
+def ensure_sources_have_no_module_declaration(source: str, path: Path) -> None:
+    if re.search(r"(?m)^\s*:-\s*module\s*\(", source):
         raise ValueError(f"Module declarations are not supported: {path}")
 
 
@@ -127,467 +51,319 @@ def _top_level_arity(arguments: str) -> int:
     return arity
 
 
-def dynamic_declaration(
-    artifacts: list[Any],
-) -> dict[str, str]:
-    # 1. Start with the system predicates that are used but not defined in rule files
-    indicators: set[str] = {"param_value/2"}
-    discontiguous_indicators: set[str] = {"param_value/2"}
+def _collect_body_calls(source: str) -> set[tuple[str, int]]:
+    """Returns (name, arity) for every predicate called in a rule body."""
+    clean = re.sub(r"%[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
+    calls: set[tuple[str, int]] = set()
 
-    for artifact in artifacts:
-        source = artifact.prolog_path.read_text(encoding="utf-8")
-        ensure_sources_have_no_module_declaration(source, artifact.prolog_path)
+    for clause in re.findall(r"(?s)(.*?\.)(?=\s|$)", clean):
+        if ":-" not in clause:
+            continue
+        body = clause.split(":-", 1)[1]
+        for name, args in re.findall(
+            r"(?<![A-Za-z0-9_])([a-z][A-Za-z0-9_]*)\s*\(((?:[^()]|\([^()]*\))*)\)",
+            body,
+        ):
+            calls.add((name, _top_level_arity(args)))
 
-        # Remove comments to avoid parsing them as rules
-        clean_source = re.sub(r"%[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
-
-        # Pattern to find predicates: lowercase name followed by optional (args)
-        # This is a simplified regex for demonstration; in a real scenario,
-        # a more robust parser might be needed for complex nested terms.
-        predicate_pattern = re.compile(r"([a-z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\))?")
-
-        # Split by clause (clauses end with '.')
-        clauses = re.findall(r"(?s)(.*?\.)", clean_source)
-
-        for clause in clauses:
-            # Find all potential predicates in the entire clause (head and body)
-            matches = predicate_pattern.findall(clause)
-
-            for predicate, arguments in matches:
-                # Skip if it's just a single character or looks like a keyword (optional refinement)
-                if not predicate:
-                    continue
-
-                # Calculate arity
-                # If arguments is empty string, arity is 0 (for predicates like 'my_pred.')
-                # If arguments has content, calculate arity using _top_level_arity
-                arity = (
-                    0
-                    if not arguments or not arguments.strip()
-                    else _top_level_arity(arguments)
-                )
-
-                # Special case: if the clause is a fact (no ':-'), the predicate is the head.
-                # If the clause is a rule, we want to collect everything.
-                indicator = f"{predicate}/{arity}"
-                indicators.add(indicator)
-                discontiguous_indicators.add(indicator)
-
-    # 2. Construct the Prolog strings
-    result = {}
-    if indicators:
-        result["dynamic"] = (
-            ":- dynamic " + ",\n           ".join(sorted(indicators)) + "."
-        )
-    if discontiguous_indicators:
-        result["discontiguous"] = (
-            ":- discontiguous "
-            + ",\n           ".join(sorted(discontiguous_indicators))
-            + "."
-        )
-
-    return result
+    return calls
 
 
-def write_combined_program(
-    context: PipelineContext,
-    directory: Path,
-) -> Path:
+def _run_in_fresh_engine(
+    program_text: str,
+    fact_terms: list[str],
+    undefined_candidates: list[tuple[str, int]],
+    goal: str,
+    result_queue: Any,
+) -> None:
+    """
+    Runs in a child process. Creates a new pyswip engine, loads the rule file,
+    declares expected input predicates dynamic, asserts the request facts,
+    runs the goal, and sends results back.
+    """
+    program_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".pl", delete=False, encoding="utf-8"
+        ) as tf:
+            tf.write(program_text)
+            program_path = tf.name
 
-    program_path = directory / "query_program.pl"
+        prolog = Prolog()
+        prolog.consult(program_path)
 
-    lines = []
+        # Input predicates such as triggered_by/2 or param_value/2 are supplied
+        # as facts. If a rule calls one that is neither defined in the rule
+        # files nor built in, declare it dynamic so it fails cleanly instead
+        # of raising an existence error.
+        for name, arity in undefined_candidates:
+            check = f"functor(H, {name}, {arity}), \\+ predicate_property(H, defined)"
+            if list(prolog.query(check, catcherrors=False)):
+                prolog.dynamic(f"{name}/{arity}")
 
-    # Get both dynamic and discontiguous declarations
-    declarations = dynamic_declaration(context.rule_files)
-    if "dynamic" in declarations:
-        lines.append(declarations["dynamic"])
-    if "discontiguous" in declarations:
-        lines.append(declarations["discontiguous"])
+        for term in fact_terms:
+            prolog.assertz(term)
 
-    for artifact in context.rule_files:
+        solutions = [
+            {str(k): str(v) for k, v in solution.items()}
+            for solution in prolog.query(
+                goal,
+                catcherrors=False,
+                maxresult=MAX_RETURNED_SOLUTIONS,
+            )
+        ]
+        result_queue.put(("ok", solutions))
 
-        source = artifact.prolog_path.read_text(encoding="utf-8")
+    except Exception as e:
+        result_queue.put(("error", str(e)))
 
-        ensure_sources_have_no_module_declaration(
-            source,
-            artifact.prolog_path,
-        )
-
-        lines.append(f":- include({safe_atom(str(artifact.prolog_path))}).")
-
-    if context.graph_facts.strip():
-        lines.append(context.graph_facts)
-
-    program_path.write_text(
-        "\n".join(lines) + "\n",
-        encoding="utf-8",
-    )
-
-    return program_path
-
-
-# def _prolog_worker(rules_file: str, goal: str, connection: Any) -> None:
-#     try:
-#         config = PrologConfig(rules_file=rules_file)
-#         runnable = PrologRunnable(prolog_config=config)
-#         result = runnable.invoke(goal)
-#         # Normalize BEFORE sending through the pipe
-#         connection.send(normalize_prolog_result(result))
-#     except Exception as exc:
-#         # Send the exception as a structured dict, not a raw exception object
-#         connection.send(
-#             {
-#                 "status": "exception",
-#                 "error_type": type(exc).__name__,
-#                 "error": str(exc),
-#                 "traceback": traceback.format_exc(limit=5),
-#             }
-#         )
-#     finally:
-#         connection.close()
-
-
-# def run_prolog_isolated(
-#     rules_file: Path,
-#     goal: str,
-#     timeout_seconds: float,
-# ) -> dict[str, Any]:
-
-#     context = multiprocessing.get_context("spawn")
-
-#     receive_connection, send_connection = context.Pipe(duplex=False)
-
-#     process = context.Process(
-#         target=_prolog_worker,
-#         args=(
-#             str(rules_file),
-#             goal,
-#             send_connection,
-#         ),
-#         daemon=True,
-#     )
-
-#     process.start()
-#     send_connection.close()
-
-#     try:
-
-#         if not receive_connection.poll(timeout_seconds):
-
-#             process.terminate()
-#             process.join(timeout=2)
-
-#             if process.is_alive():
-#                 process.kill()
-#                 process.join()
-
-#             return {
-#                 "status": "timeout",
-#                 "timeout_seconds": timeout_seconds,
-#                 "error": "Prolog execution timed out.",
-#             }
-
-#         try:
-#             result = receive_connection.recv()
-
-#         except EOFError:
-#             result = {
-#                 "status": "exception",
-#                 "error_type": "WorkerExit",
-#                 "error": (f"Worker exited with code " f"{process.exitcode}."),
-#             }
-
-#         process.join(timeout=2)
-
-#         if process.is_alive():
-#             process.terminate()
-#             process.join()
-
-#         return result
-
-#     finally:
-
-#         receive_connection.close()
-
-#         if process.is_alive():
-#             process.terminate()
-#             process.join(timeout=2)
-
-
-# class PrologService:  # pylint: disable=too-few-public-methods
-
-#     def __init__(
-#         self,
-#         timeout_seconds: float = PROLOG_TIME_LIMIT_SECONDS,
-#     ):
-#         self.timeout_seconds = timeout_seconds
-
-#     async def execute(
-#         self,
-#         context: PipelineContext,
-#         goal: str,
-#     ) -> dict[str, Any]:
-
-#         with tempfile.TemporaryDirectory(prefix="copter-prolog-") as temp_dir:
-
-#             rules_file = write_combined_program(
-#                 context,
-#                 Path(temp_dir),
-#             )
-
-#             return await asyncio.to_thread(
-#                 run_prolog_isolated,
-#                 rules_file,
-#                 goal,
-#                 self.timeout_seconds,
-#             )
-
-
-# def is_prolog_variable(s: str) -> bool:
-#     """Checks if a string follows Prolog variable naming (starts with Uppercase)."""
-#     if not s:
-#         return False
-#     return s[0].isupper() or s[0] == "_"
-
-
-# def slugify_atom(s: str) -> str:
-#     """Converts a string into a valid lowercase snake_case atom."""
-#     # Replace non-alphanumeric characters with underscores and lowercase everything
-#     s = re.sub(r"[^a-zA-Z0-9]+", "_", s)
-#     return s.strip("_").lower()
-
-
-# def render_predicate(pred: PrologPredicate) -> str:
-#     """Pure rendering with automatic atomification of non-variable arguments."""
-#     processed_args = []
-#     for arg in pred.args:
-#         val = arg.value
-#         # FIX: If it's not a variable, force it to be a lowercase atom
-#         if not is_prolog_variable(val):
-#             processed_args.append(slugify_atom(val))
-#         else:
-#             processed_args.append(val)
-
-#     args_str = ", ".join(processed_args)
-#     return f"{pred.name}({args_str})"
+    finally:
+        if program_path and os.path.exists(program_path):
+            os.remove(program_path)
 
 
 class PrologService:
-    def __init__(self, rule_index: Dict[str, str]):
-        # self.prolog = Prolog()
-        # self.rule_index = rule_index
-        # self.current_module = None
-        # self.loaded_modules = set()
+    """
+    Executes reasoning requests with pyswip, one fresh Prolog engine per request.
 
+    pyswip uses a single global database for every Prolog() instance in a
+    process, so rule files loaded for one request would otherwise leak into
+    the next. Each request runs in a spawned child process to avoid that.
+    """
+
+    def __init__(self, rule_index: dict[str, str]) -> None:
         self.rule_index = rule_index
 
+    # ------------------------------------------------------------------
+    # Naming and term formatting
+    # ------------------------------------------------------------------
+
     def _sanitize_atom(self, s: str) -> str:
-        """Ensures a string is a valid, safe Prolog atom (lowercase, no special chars)."""
-        s = str(s).lower()
-        return re.sub(r"[^a-z0-9_]", "_", s)
+        """Ensures a string is a valid, safe Prolog atom name."""
+        return re.sub(r"[^a-z0-9_]", "_", str(s).lower())
 
     def _normalize_id(self, rule_set_id: str) -> str:
         """Removes .rst or .pl extensions from the rule set ID."""
         return Path(rule_set_id).stem if "." in rule_set_id else rule_set_id
 
-    def _format_term(self, key: str, value: Any) -> str:
-        # ... (Same implementation as before) ...
-        safe_key = self._sanitize_atom(key)
-        if isinstance(value, list):
-            args = [
-                (
-                    f"'{v}'"
-                    if isinstance(v, str)
-                    else str(v).lower() if isinstance(v, bool) else str(v)
-                )
-                for v in value
-            ]
-            return f"{safe_key}({', '.join(args)})"
+    @staticmethod
+    def _quote_atom(value: str) -> str:
+        escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
 
+    def _format_arg(self, value: Any) -> str:
+        if isinstance(value, bool):
+            return str(value).lower()
         if isinstance(value, str):
-            return f"{safe_key}('{value}')"
-        elif isinstance(value, bool):
-            return f"{safe_key}({str(value).lower()})"
-        else:
-            return f"{safe_key}({value})"
+            return self._quote_atom(value)
+        return str(value)
 
-    # def _switch_module(self, rule_set_id: str) -> str:
-    #     module_name = f"mod_{self._sanitize_atom(rule_set_id)}"
+    def _format_term(self, key: str, value: Any) -> str:
+        pred = self._sanitize_atom(key)
+        if isinstance(value, list):
+            args = ", ".join(self._format_arg(v) for v in value)
+            return f"{pred}({args})"
+        return f"{pred}({self._format_arg(value)})"
 
-    #     # Normalize rule_set_id by removing common extensions
-    #     lookup_id = rule_set_id
-    #     if lookup_id.endswith((".rst", ".pl")):
-    #         lookup_id = Path(lookup_id).stem
+    # ------------------------------------------------------------------
+    # Rule file handling
+    # ------------------------------------------------------------------
 
-    #     path_str = self.rule_index.get(lookup_id)
-    #     # Fallback to original id if stem lookup fails
-    #     if not path_str:
-    #         path_str = self.rule_index.get(rule_set_id)
-
-    #     if not path_str:
-    #         raise ValueError(f"Rule set {rule_set_id!r} not found.")
-
-    #     # Load each rule file once. Do not call the nonexistent execute()
-    #     # or assume that consulting a file creates a module automatically.
-    #     if module_name not in self.loaded_modules:
-    #         self.prolog.consult(str(Path(path_str)))
-    #         self.loaded_modules.add(module_name)
-
-    #     return module_name
-
-    # def execute_reasoning(self, request: ReasoningRequest) -> ReasoningResponse:
-    #     active_module = ""
-    #     injected: list[str] = []
-
-    #     try:
-    #         active_module = self._switch_module(request.rule_set_id)
-
-    #         # Declare the injected predicates dynamic, then assert their facts.
-    #         for key, value in request.facts.items():
-    #             pred_name = self._sanitize_atom(key)
-    #             arity = len(value) if isinstance(value, list) else 1
-
-    #             self.prolog.dynamic(f"{active_module}:{pred_name}/{arity}")
-
-    #             term = self._format_term(key, value)
-    #             self.prolog.assertz(f"{active_module}:{term}")
-    #             injected.append(term)
-
-    #         goal_str = f"{active_module}:{request.goal.to_prolog_string()}"
-    #         logger.info("Executing Query: %s", goal_str)
-
-    #         query_results = list(self.prolog.query(goal_str))
-
-    #         if not query_results:
-    #             return ReasoningResponse(
-    #                 status="success",
-    #                 result=None,
-    #                 message="No solutions found (Goal failed).",
-    #             )
-
-    #         return ReasoningResponse(
-    #             status="success",
-    #             result=query_results[0],
-    #         )
-
-    #     except Exception as e:
-    #         logger.error("Reasoning error: %s", e)
-    #         return ReasoningResponse(status="error", message=str(e))
-
-    #     finally:
-    #         # Retract each exact injected fact; don't assume every predicate is arity 1.
-    #         if active_module:
-    #             for term in injected:
-    #                 try:
-    #                     self.prolog.retract(f"{active_module}:{term}")
-    #                 except Exception as cleanup_err:
-    #                     logger.error("Cleanup failed for %s: %s", term, cleanup_err)
-    def execute_reasoning(self, request: ReasoningRequest) -> ReasoningResponse:
-        """
-        Executes reasoning in a fresh Prolog session to avoid predicate collisions.
-        """
-        # 1. Normalize the ID (e.g., 'radio-failsafe.rst' -> 'radio-failsafe')
-        normalized_id = self._normalize_id(request.rule_set_id)
-
-        # 2. Resolve path from index
-        path_str = self.rule_index.get(normalized_id)
+    def _resolve_rule_path(self, rule_set_id: str) -> Path | None:
+        path_str = self.rule_index.get(self._normalize_id(rule_set_id))
         if not path_str:
-            # Fallback to original id
-            path_str = self.rule_index.get(request.rule_set_id)
+            path_str = self.rule_index.get(rule_set_id)
+        return Path(path_str) if path_str else None
 
-        if not path_str:
-            return ReasoningResponse(
-                status="error", message=f"Rule set {request.rule_set_id!r} not found."
+    def _build_discontiguous_header(self, source: str) -> str:
+        """
+        Declares discontiguous only for predicates that have clause heads in
+        this file, so split clauses don't trigger warnings.
+        """
+        clean = re.sub(r"%[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
+        indicators: set[str] = set()
+
+        for clause in re.findall(r"(?s)(.*?\.)(?=\s|$)", clean):
+            head = clause.split(":-", 1)[0].strip().rstrip(".").strip()
+            match = re.fullmatch(
+                r"([a-z][A-Za-z0-9_]*)\s*(?:\((.*)\))?", head, re.DOTALL
             )
+            if match:
+                name = match.group(1)
+                args = match.group(2) or ""
+                indicators.add(f"{name}/{_top_level_arity(args)}")
+
+        if not indicators:
+            return ""
+        return ":- discontiguous " + ", ".join(sorted(indicators)) + ".\n"
+
+    def _build_program(
+        self, rule_path: Path, facts: dict[str, Any]
+    ) -> tuple[str, list[str], list[tuple[str, int]]]:
+        """
+        Returns the program text, the fact terms to assert after loading, and
+        the body-called predicates that may need to be declared dynamic.
+        """
+        source = rule_path.read_text(encoding="utf-8")
+        ensure_sources_have_no_module_declaration(source, rule_path)
+
+        dynamic_indicators: set[str] = set()
+        fact_terms: list[str] = []
+
+        for key, value in facts.items():
+            pred = self._sanitize_atom(key)
+            arity = len(value) if isinstance(value, list) else 1
+            dynamic_indicators.add(f"{pred}/{arity}")
+            fact_terms.append(self._format_term(key, value))
+
+        header = self._build_discontiguous_header(source)
+        if dynamic_indicators:
+            header += ":- dynamic " + ", ".join(sorted(dynamic_indicators)) + ".\n"
+
+        candidates = sorted(_collect_body_calls(source))
+        return header + "\n" + source + "\n", fact_terms, candidates
+
+    # ------------------------------------------------------------------
+    # Query execution
+    # ------------------------------------------------------------------
+
+    def _query_in_fresh_engine(
+        self,
+        program_text: str,
+        fact_terms: list[str],
+        undefined_candidates: list[tuple[str, int]],
+        goal: str,
+    ) -> list[dict[str, str]]:
+        # "spawn" starts a new interpreter, so each query gets its own pyswip
+        # engine. Forked children would inherit the parent's loaded database.
+        spawn_context = multiprocessing.get_context("spawn")
+        result_queue = spawn_context.Queue()
+        process = spawn_context.Process(
+            target=_run_in_fresh_engine,
+            args=(program_text, fact_terms, undefined_candidates, goal, result_queue),
+            daemon=True,
+        )
+        process.start()
 
         try:
-            # Initialize a fresh Prolog instance for this request to ensure isolation
-            # This prevents "Redefined static procedure" warnings and logic crosstalk
-            prolog = Prolog()
+            status, payload = result_queue.get(timeout=PROLOG_TIME_LIMIT_SECONDS)
+        except queue.Empty:
+            process.terminate()
+            process.join()
+            raise TimeoutError(f"Query exceeded {PROLOG_TIME_LIMIT_SECONDS} seconds.")
 
-            # --- FIX START: Handle discontiguous predicates ---
-            # We use the existing dynamic_declaration logic to find all predicates in the file
-            # and tell Prolog they are discontiguous before loading the file.
-            from pathlib import Path
+        process.join()
 
-            # Wrap the artifact in a simple object to satisfy dynamic_declaration's expected interface
-            class MockArtifact:
-                def __init__(self, path):
-                    self.prolog_path = path
+        if status == "error":
+            raise RuntimeError(payload)
+        return payload
 
-            artifact = MockArtifact(Path(path_str))
-            declarations = dynamic_declaration([artifact])
+    def get_predicate_signatures(self, rule_set_id: str) -> dict[str, dict[str, Any]]:
+        """
+        Analyzes the rule file to extract required arities and ground values
+        for each predicate. This is the 'ground truth' used to constrain the LLM.
+        """
+        rule_path = self._resolve_rule_path(rule_set_id)
+        if rule_path is None:
+            return {}
 
-            if "discontiguous" in declarations:
-                # The directive is like ':- discontiguous pred1/2, pred2/1.'
-                # In pyswip, we can execute this via assertz or simply by consulting a temporary
-                # string/file. The cleanest way is to use prolog.assertz on the directives
-                # if they are formatted as goals, but since they are directives,
-                # we'll create a small temporary header.
-                header = declarations["discontiguous"] + "\n"
-                if "dynamic" in declarations:
-                    header += declarations["dynamic"] + "\n"
+        source = rule_path.read_text(encoding="utf-8")
+        clean = re.sub(r"%[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
 
-                # To execute directives, we can write them to a temp file and consult it,
-                # or use a trick with assertz if the engine supports it.
-                # Since we already have the file path, we'll prepend these to the consult
-                # by creating a temporary combined file for the session.
-                import tempfile
+        # Map of predicate_name -> {arity: set(allowed_values)}
+        signatures: dict[str, dict[str, Any]] = {}
 
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".pl", delete=False
-                ) as tf:
-                    tf.write(header)
-                    tf.write(Path(path_str).read_text(encoding="utf-8"))
-                    temp_path = tf.name
+        # Find all clause heads
+        for clause in re.findall(r"(?s)(.*?\.)(?=\s|$)", clean):
+            head = clause.split(":-", 1)[0].strip().rstrip(".").strip()
+            match = re.fullmatch(
+                r"([a-z][A-Za-z0-9_]*)\s*(?:\((.*)\))?", head, re.DOTALL
+            )
+            if match:
+                name = match.group(1)
+                args_raw = match.group(2) or ""
+                arity = _top_level_arity(args_raw)
 
-                prolog.consult(temp_path)
-                # Cleanup temp file after consulting
-                try:
-                    os.remove(temp_path)
-                except:
-                    pass
-            else:
-                prolog.consult(str(Path(path_str)))
-            # --- FIX END ---
+                if name not in signatures:
+                    signatures[name] = {"arity": arity, "values": set()}
 
-            # Consult the specific rule file
-            prolog.consult(str(Path(path_str)))
+                # Extract ground atoms from the head if present
+                # This is a simple split; complex terms would need a real parser
+                for arg in args_raw.split(","):
+                    arg = arg.strip()
+                    if arg and not arg[0].isupper():  # Ground atom, not a variable
+                        signatures[name]["values"].add(arg.strip("'"))
 
-            # Injected facts: since we are in a fresh session, we don't need module prefixes
-            # unless the .pl files themselves are designed as modules.
-            # Most of our .pl files are flat fact lists.
-            injected = []
-            for key, value in request.facts.items():
-                pred_name = self._sanitize_atom(key)
-                arity = len(value) if isinstance(value, list) else 1
+        # Convert sets to sorted lists for JSON serialization
+        return {
+            name: {"arity": data["arity"], "values": sorted(list(data["values"]))}
+            for name, data in signatures.items()
+        }
 
-                prolog.dynamic(f"{pred_name}/{arity}")
-                term = self._format_term(key, value)
-                prolog.assertz(term)
-                injected.append(term)
+    def execute_reasoning(self, request: ReasoningRequest) -> ReasoningResponse:
+        """
+        Executes reasoning in a fresh pyswip engine for each request.
+        """
+        normalized_id = self._normalize_id(request.rule_set_id)
+        rule_path = self._resolve_rule_path(request.rule_set_id)
 
-            # Execute query on the clean state
-            goal_str = request.goal.to_prolog_string()
+        if rule_path is None:
+            return ReasoningResponse(
+                status="error",
+                message=f"Rule set {request.rule_set_id!r} not found.",
+            )
+
+        subj_formatted = self._format_arg(request.goal.subject)
+        obj_formatted = self._format_arg(request.goal.object)
+        goal_str = f"{request.goal.predicate}({subj_formatted}, {obj_formatted})"
+
+        try:
+            program_text, fact_terms, candidates = self._build_program(
+                rule_path, request.facts
+            )
             logger.info(
                 "Executing Isolated Query: %s using %s", goal_str, normalized_id
             )
-
-            query_results = list(prolog.query(goal_str, maxresult=5))
-
-            if not query_results:
-                return ReasoningResponse(
-                    status="success",
-                    result=None,
-                    message="No solutions found (Goal failed).",
-                )
-
-            return ReasoningResponse(
-                status="success",
-                result=query_results[0],
+            solutions = self._query_in_fresh_engine(
+                program_text, fact_terms, candidates, goal_str
             )
+
+        except TimeoutError as e:
+            logger.error("Reasoning timeout: %s", e)
+            return ReasoningResponse(status="error", message=str(e))
 
         except Exception as e:
             logger.error("Reasoning error: %s", e)
             return ReasoningResponse(status="error", message=str(e))
+
+        if not solutions:
+            # Analyze which external facts (candidates) were needed by the rule
+            # but were not provided in the current request.facts.
+            provided_facts = {self._sanitize_atom(k) for k in request.facts.keys()}
+            missing_dependencies = [
+                f"{name}/{arity}"
+                for name, arity in candidates
+                if self._sanitize_atom(name) not in provided_facts
+            ]
+
+            if missing_dependencies:
+                dep_list = ", ".join(missing_dependencies)
+                message = (
+                    "Goal failed: No solutions found. This may be because some required "
+                    "input facts are missing. The rule set refers to the following "
+                    f"external predicates that were not provided in the request: {dep_list}. "
+                    "Please verify if these conditions (e.g., timeouts, sensor states) "
+                    "should be included in the 'facts' field."
+                )
+            else:
+                message = "Goal failed: The logic was executed, but the condition is not true given the provided facts."
+
+            return ReasoningResponse(
+                status="success",
+                result=None,
+                message=message,
+            )
+
+        # A goal with no variables yields an empty binding dict; return True
+        # so the success is still visible to the caller.
+        return ReasoningResponse(status="success", result=solutions[0] or True)

@@ -15,3 +15,4 @@ rank-bm25
 uvicorn
 fastapi
 pyswip
+sentence-transformers

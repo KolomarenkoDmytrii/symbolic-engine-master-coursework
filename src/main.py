@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import logging
 
 from fastapi import FastAPI
+from gliner import GLiNER
 
 from .api.endpoints.execution import router as execution_router
 from .api.endpoints.graph import router as graph_router
@@ -13,11 +14,16 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(fastapi_app: FastAPI):
+    fastapi_app.state.gliner = GLiNER.from_pretrained(
+        "urchade/gliner_multi-v2.1"
+    )
     initialize_services(fastapi_app)
+    
     try:
         yield
     finally:
         await close_services(fastapi_app)
+        app.state.gliner = None
 
 
 app = FastAPI(

@@ -10,13 +10,16 @@ services:
     environment:
       LANG: "C.UTF-8"
       LC_ALL: "C.UTF-8"
+      HF_HUB_CACHE: "/app/models/huggingface/"
     userns_mode: "keep-id:uid=2000,gid=2000"
     volumes:
       - .:/app:Z
       # - ./venv:/opt/venv:Z
       - venv_data:/app/venv
+      - models:/app/models/huggingface/
     dns:
       - 1.1.1.1
 
 volumes:
   venv_data:
+  models:

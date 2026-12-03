@@ -1,9 +1,14 @@
-import logging
-import tempfile
-from pathlib import Path
+from __future__ import annotations
 
-from ..config import ExtractionSettings
-from ..docs.rst_loading import build_source_text, find_rst_files, load_rst_text
+import logging
+import os
+from pathlib import Path
+import json
+
+import retrico
+
+from ..config import ExtractionSettings, RstSettings
+from ..docs.rst_loading import find_rst_files
 from ..docs.text_extraction import RstTextExtractor
 from .merge import merge_json_arrays
 from .pipeline import build_pipeline
@@ -11,87 +16,206 @@ from .pipeline import build_pipeline
 logger = logging.getLogger(__name__)
 
 
-def extract_facts(
-    docs_dir: Path,
-    output_json: Path,
+def _ingest_cached_parts(
+    part_paths: list[Path],
     settings: ExtractionSettings,
-    extractor: RstTextExtractor,
-) -> int:
-    """Extract a knowledge graph from every .rst file under docs_dir."""
-    output_json.parent.mkdir(parents=True, exist_ok=True)
-    files = sorted(find_rst_files(docs_dir))
-    total = len(files)
-    # logger.info("Found %d .rst files under %s", total, docs_dir.resolve())
-    print(f"Found {total} .rst files under {docs_dir.resolve()}")
+) -> None:
+    """Restore graph data from existing RetriCo JSON exports."""
+    records: list[dict] = []
 
-    if not files:
-        logger.error("No .rst files found under %s", docs_dir.resolve())
-        raise SystemExit(f"No .rst files found under {docs_dir.resolve()}")
+    for path in part_paths:
+        with path.open(encoding="utf-8") as file:
+            payload = json.load(file)
 
-    processed_files = 0
-    part_files: list[Path] = []
+        if isinstance(payload, dict):
+            records.append(payload)
+        elif isinstance(payload, list):
+            records.extend(item for item in payload if isinstance(item, dict))
+        else:
+            raise TypeError(
+                f"Unexpected JSON format in {path}: {type(payload).__name__}"
+            )
 
-    with tempfile.TemporaryDirectory(
-        prefix="retrico_parts_",
-        dir=output_json.parent,
-    ) as temp_dir_name:
-        temp_dir = Path(temp_dir_name)
+    if records:
+        graph_store = _resolve_graph_store(settings.graph_store)
+        retrico.ingest_data(
+            data=records,
+            store_config=graph_store,
+        )
+        logger.info("Re-ingested %d cached exports into the graph store", len(records))
 
-        for number, path in enumerate(files, start=1):
-            relative_path = path.relative_to(docs_dir)
-            # logger.info("[%d/%d] Parsing: %s", number, total, relative_path)
-            logger.info(f"[{number}/{total}] Parsing: {relative_path}")
 
-            try:
-                text = load_rst_text(path, extractor)
-            except Exception as exc:
-                logger.warning(
-                    "[%d/%d] Skipped: %s — %s", number, total, relative_path, exc
-                )
-                continue
+def _resolve_graph_store(graph_store_cfg: object) -> object:
+    """Ensure graph_store config is passed in a format accepted by RetriCo."""
+    if isinstance(graph_store_cfg, dict):
+        return retrico.GraphStoreConfig(**graph_store_cfg)
+    return graph_store_cfg
 
-            if not text:
-                logger.info(
-                    "[%d/%d] Skipped empty file: %s", number, total, relative_path
-                )
-                continue
 
-            part_path = temp_dir / f"file_{number:06d}.json"
-            source_text = build_source_text(path, docs_dir, text)
+def _build_community_index(settings: ExtractionSettings) -> None:
+    model = settings.model
+    graph_store = _resolve_graph_store(settings.graph_store)
 
-            # logger.info("[%d/%d] Extracting graph: %s", number, total, relative_path)
-            print(f"[{number}/{total}] Extracting graph: {relative_path}")
-            try:
-                pipeline = build_pipeline(part_path, settings)
-                pipeline.run(texts=[source_text])
-            # except Exception as exc:
-            #     logger.error(
-            #         "[%d/%d] Failed: %s — %s", number, total, relative_path, exc
-            #     )
-            #     continue
-            except Exception:
-                logger.error(
-                    "[%d/%d] Failed: %s — %s", number, total, relative_path
-                )
-                continue
+    builder = retrico.RetriCoCommunity(name=f"{settings.builder_name}_communities")
+    builder.graph_store(graph_store)
+    builder.vector_store(retrico.GraphDBVectorConfig())
 
-            processed_files += 1
-            if part_path.is_file():
-                part_files.append(part_path)
+    # Keep the existing extraction components and graph_writer configuration.
+    # builder.graph_writer(json_output=json_path)
 
-            # logger.info(f"[{number}/{total}] Done: {relative_path}")
-            print(f"[{number}/{total}] Done: {relative_path}")
+    # Add entity embeddings to the graph-building pipeline.
+    # builder.entity_embedder(
+    #     embedding_method="sentence_transformer",
+    #     model_name="all-MiniLM-L6-v2",
+    # )
 
-        if not part_files:
-            logger.error("No batch JSON files were produced; nothing to merge.")
-            raise SystemExit("No batch JSON files were produced; nothing to merge.")
+    builder.detector(
+        method="leiden",
+        levels=1,
+        resolution=1.0,
+    )
+    builder.summarizer(
+        base_url=model.base_url,
+        api_key=model.api_key,
+        model=model.model,
+        top_k=10,
+        temperature=model.temperature,
+    )
+    builder.embedder(
+        embedding_method="sentence_transformer",
+        model_name="all-MiniLM-L6-v2",
+    )
 
-        # logger.info("Merging %d part files into %s", len(part_files), output_json)
-        print(f"Merging {len(part_files)} part files into {output_json}")
-        merge_json_arrays(part_files, output_json)
+    executor = builder.build()
 
-    # logger.info("Processed %d of %d files.", processed_files, total)
-    # logger.info("Knowledge graph export: %s", output_json.resolve())
-    print(f"Processed {processed_files} of {total} files.")
-    print(f"Knowledge graph export: {output_json.resolve()}")
-    return processed_files
+    executor = builder.build(verbose=True)
+    executor.run()
+
+
+def extract_facts(
+    docs_root: Path,
+    settings: ExtractionSettings,
+    rst_settings: RstSettings,
+    output_dir: Path | None = None,
+    force_rebuild_communities: bool = True,
+    rebuild_graph_from_cache: bool = True,
+) -> Path:
+    """Extract facts, merge JSON exports, then build the community index."""
+    out = output_dir or (docs_root / "output")
+    parts_dir = out / "parts"
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    merged_path = out / "facts.json"
+
+    rst_files = sorted(find_rst_files(docs_root))
+    if not rst_files:
+        logger.warning("No .rst files found under %s", docs_root)
+        merged_path.write_text(
+            '{"entities": [], "relations": []}\n',
+            encoding="utf-8",
+        )
+        return merged_path
+
+    logger.info("Found %d .rst files under %s", len(rst_files), docs_root)
+
+    # Pass rst_settings if RstTextExtractor supports configuration; fallback safely otherwise
+    try:
+        extractor = RstTextExtractor(rst_settings)
+    except TypeError:
+        extractor = RstTextExtractor()
+
+    part_paths: list[Path] = []
+    cached_part_paths: list[Path] = []
+    has_new_extractions = False
+
+    for idx, rst_file in enumerate(rst_files, start=1):
+        rel = rst_file.relative_to(docs_root)
+        slug = str(rel.with_suffix("")).replace(os.sep, "__")
+        json_path = parts_dir / f"{slug}.json"
+
+        if json_path.exists():
+            logger.info(
+                "[%d/%d] Skipping %s (already processed)",
+                idx,
+                len(rst_files),
+                rel,
+            )
+            part_paths.append(json_path)
+            cached_part_paths.append(json_path)
+            continue
+
+        try:
+            plain_text = extractor.extract(rst_file)
+        except Exception:
+            logger.exception(
+                "[%d/%d] Failed to parse RST %s",
+                idx,
+                len(rst_files),
+                rel,
+            )
+            continue
+
+        if not plain_text or not plain_text.strip():
+            logger.info("[%d/%d] Skipping empty file %s", idx, len(rst_files), rel)
+            continue
+
+        logger.info(
+            "[%d/%d] Extracting facts from %s (%d chars)",
+            idx,
+            len(rst_files),
+            rel,
+            len(plain_text),
+        )
+
+        source_text = f"Source: {rel}\n\n{plain_text}"
+        pipeline = build_pipeline(settings, json_path=json_path)
+
+        try:
+            pipeline.run(texts=[source_text])
+        except Exception:
+            logger.exception(
+                "[%d/%d] Extraction failed for %s",
+                idx,
+                len(rst_files),
+                rel,
+            )
+            continue
+
+        if json_path.exists():
+            part_paths.append(json_path)
+            has_new_extractions = True
+        else:
+            logger.warning(
+                "[%d/%d] Pipeline completed but did not create %s",
+                idx,
+                len(rst_files),
+                json_path,
+            )
+
+    logger.info("Merging %d part files into %s", len(part_paths), merged_path)
+    merge_json_arrays(part_paths, merged_path)
+
+    graph_restored = False
+    if rebuild_graph_from_cache and cached_part_paths:
+        _ingest_cached_parts(cached_part_paths, settings)
+        graph_restored = True
+
+    if not part_paths:
+        logger.warning("No fact part files were produced; skipping community detection")
+        return merged_path
+
+    # Avoid re-running expensive LLM community summarization if nothing changed
+    if not has_new_extractions and not force_rebuild_communities and not graph_restored:
+        logger.info("No new facts extracted; skipping community index rebuild")
+        return merged_path
+
+    logger.info("Building communities in the configured graph store")
+    try:
+        _build_community_index(settings)
+    except Exception as exc:
+        logger.exception("Community detection/indexing failed")
+        raise RuntimeError(
+            "Fact extraction completed, but community indexing failed"
+        ) from exc
+
+    logger.info("Done. Merged graph written to %s", merged_path)
+    return merged_path

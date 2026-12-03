@@ -5,6 +5,7 @@ import retrico
 
 class FalkorDBGraphRepository:
     def __init__(self, config: Any) -> None:
+        self.config = config
         self._store = retrico.create_graph_store(config)
 
     def __getattr__(self, name: str) -> Any:

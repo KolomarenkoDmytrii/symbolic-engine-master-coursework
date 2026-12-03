@@ -87,7 +87,7 @@ extraction_settings = ExtractionSettings(
         api_key=os.getenv("OPENAI_API_KEY", "dummy"),
         model=os.getenv("OPENAI_MODEL", DEFAULT_MODEL),
     ),
-    builder_name=os.getenv("RETRICO_BUILDER_NAME", DEFAULT_MODEL),
+    builder_name=os.getenv("RETRICO_BUILDER_NAME", "extracted_facts"),
     entity_labels=_labels["entity_labels"],
     relation_labels=_labels["relation_labels"],
     graph_store=retrico.FalkorDBLiteConfig(),
@@ -160,10 +160,10 @@ class APISettings:
         return self.index_json
 
     def create_llm(self) -> ChatOpenAI:
-        api_key = os.getenv("HF_TOKEN") or os.getenv("OPENAI_API_KEY")
+        api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
             raise RuntimeError(
-                "Set HF_TOKEN or OPENAI_API_KEY to configure the API model."
+                "Set OPENAI_API_KEY to configure the API model."
             )
 
         kwargs: dict[str, Any] = {

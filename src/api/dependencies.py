@@ -8,6 +8,7 @@ from pathlib import Path
 import json
 
 from fastapi import HTTPException, Request
+import retrico
 
 from .services import (
     AnswerService,
