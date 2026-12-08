@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
+from ..schemas import GraphResponse
 
 import retrico
 
@@ -118,6 +119,31 @@ def _node_aliases(node: Mapping[str, Any]) -> set[str]:
     return aliases
 
 
+def _add_node_alias(
+    aliases: dict[str, str | None],
+    alias: Any,
+    canonical_key: str,
+    *,
+    case_insensitive: bool = False,
+) -> None:
+    if alias is None:
+        return
+
+    value = str(alias).strip()
+    if not value:
+        return
+
+    _record_alias(aliases, value, canonical_key)
+
+    if case_insensitive:
+        _record_alias(aliases, value.casefold(), canonical_key)
+
+
+def _relation_label_key(value: Any) -> str:
+    """Normalize labels such as 'born in' and 'BORN_IN' identically."""
+    return " ".join(str(value).strip().casefold().replace("_", " ").split())
+
+
 def normalize_endpoint(
     endpoint: Any,
     aliases: Mapping[str, str | None],
@@ -126,17 +152,29 @@ def normalize_endpoint(
     if isinstance(endpoint, Mapping):
         endpoint = first_present(
             endpoint,
-            ("id", "element_id", "node_id", "text", "name"),
+            (
+                "id",
+                "element_id",
+                "node_id",
+                "entity_id",
+                "uuid",
+                "text",
+                "name",
+            ),
         )
 
     if endpoint is None:
         return None
 
-    value = str(endpoint)
+    value = str(endpoint).strip()
+    if not value:
+        return None
+
+    # Check exact IDs/text first; fall back to case-insensitive text aliases.
     if value in aliases:
         return aliases[value]
 
-    return value
+    return aliases.get(value.casefold(), value)
 
 
 def _graph_payload(value: Any) -> Any:
@@ -225,7 +263,7 @@ def filter_graph_to_copter_schema(
         if label is not None and str(label).strip()
     }
     allowed_relation_labels = {
-        str(label).strip().casefold()
+        _relation_label_key(label)
         for label in relation_labels
         if label is not None and str(label).strip()
     }
@@ -249,29 +287,85 @@ def filter_graph_to_copter_schema(
         nodes.append(node)
         allowed_keys.add(canonical_key)
 
+        # Preserve the aliases already collected by the existing helper.
         for alias in _node_aliases(node):
-            _record_alias(aliases, alias, canonical_key)
+            _add_node_alias(aliases, alias, canonical_key)
+
+        # RetriCo entities commonly identify endpoints by their text. Add
+        # common text/name fields as case-insensitive aliases as well.
+        for key in ("text", "name", "canonical_name"):
+            _add_node_alias(
+                aliases,
+                node.get(key),
+                canonical_key,
+                case_insensitive=True,
+            )
+
+        properties = node.get("properties")
+        if isinstance(properties, Mapping):
+            for key in ("text", "name", "canonical_name"):
+                _add_node_alias(
+                    aliases,
+                    properties.get(key),
+                    canonical_key,
+                    case_insensitive=True,
+                )
 
     relations: list[dict[str, Any]] = []
 
-    for relation in normalized["relations"]:
+    for index, relation in enumerate(normalized["relations"]):
         relation_type = first_present(
             relation,
             ("type", "label", "relation", "predicate", "relation_type"),
         )
         if relation_type is None:
+            logger.debug("Dropping relation %d: missing relation type.", index)
             continue
 
-        if str(relation_type).strip().casefold() not in allowed_relation_labels:
+        normalized_type = _relation_label_key(relation_type)
+        if normalized_type not in allowed_relation_labels:
+            logger.debug(
+                "Dropping relation %d: type %r does not match an allowed label.",
+                index,
+                relation_type,
+            )
             continue
 
-        head = first_present(
-            relation,
-            ("head", "source", "from", "start", "start_node"),
+        # Skip missing/empty values so a null `head` or `tail` does not hide
+        # a populated fallback such as `head_text` or `tail_text`.
+        head = next(
+            (
+                relation[key]
+                for key in (
+                    "head",
+                    "source",
+                    "from",
+                    "start",
+                    "start_node",
+                    "head_id",
+                    "head_entity_id",
+                    "head_text",
+                )
+                if relation.get(key) is not None and relation.get(key) != ""
+            ),
+            None,
         )
-        tail = first_present(
-            relation,
-            ("tail", "target", "to", "end", "end_node"),
+        tail = next(
+            (
+                relation[key]
+                for key in (
+                    "tail",
+                    "target",
+                    "to",
+                    "end",
+                    "end_node",
+                    "tail_id",
+                    "tail_entity_id",
+                    "tail_text",
+                )
+                if relation.get(key) is not None and relation.get(key) != ""
+            ),
+            None,
         )
 
         head_key = normalize_endpoint(head, aliases)
@@ -279,6 +373,17 @@ def filter_graph_to_copter_schema(
 
         if head_key in allowed_keys and tail_key in allowed_keys:
             relations.append(relation)
+        else:
+            # Avoid logging the relation's text/content; the endpoint
+            # resolutions and retained-node count are usually enough to debug.
+            logger.debug(
+                "Dropping relation %d: endpoint resolution failed "
+                "(head_resolved=%s, tail_resolved=%s, retained_nodes=%d).",
+                index,
+                head_key in allowed_keys if head_key is not None else False,
+                tail_key in allowed_keys if tail_key is not None else False,
+                len(allowed_keys),
+            )
 
     return {"nodes": nodes, "relations": relations}
 
@@ -546,12 +651,53 @@ class GraphService:
         self._search_executor = fused_search.build()
         return self._search_executor
 
+    # async def search(self, query: str) -> dict[str, list[dict[str, Any]]]:
+    #     """Run a fused natural-language graph search and return COPTER-compatible data."""
+    #     if not query or not query.strip():
+    #         self.graph_data = {"nodes": [], "relations": []}
+    #         self.atoms = set()
+    #         return {"nodes": [], "relations": []}
+
+    #     try:
+    #         executor = self._get_search_executor()
+    #         ctx = await asyncio.to_thread(
+    #             executor.run,
+    #             {"query": query.strip()},
+    #         )
+
+    #         normalized = extract_graph_from_context(ctx)
+    #         logger.info(
+    #             "Retrieved graph: %d nodes, %d relations",
+    #             len(normalized["nodes"]),
+    #             len(normalized["relations"]),
+    #         )
+
+    #         filtered = filter_graph_to_copter_schema(
+    #             normalized,
+    #             self.entity_labels,
+    #             self.relation_labels,
+    #         )
+
+    #         logger.info(
+    #             "Graph after COPTER schema filtering: %d nodes, %d relations",
+    #             len(filtered["nodes"]),
+    #             len(filtered["relations"]),
+    #         )
+
+    #         self.graph_data = filtered
+    #         self.atoms = graph_atom_values(filtered)
+    #         return self.serialize(filtered)
+
+    #     except Exception as exc:
+    #         logger.exception("Graph search failed for query=%r", query)
+    #         raise ValueError(f"Graph search failed: {exc}") from exc
+
     async def search(self, query: str) -> dict[str, list[dict[str, Any]]]:
-        """Run a fused natural-language graph search and return COPTER-compatible data."""
+        """Run a fused graph search without post-retrieval schema filtering."""
         if not query or not query.strip():
             self.graph_data = {"nodes": [], "relations": []}
             self.atoms = set()
-            return {"nodes": [], "relations": []}
+            return {"facts": []}
 
         try:
             executor = self._get_search_executor()
@@ -560,44 +706,55 @@ class GraphService:
                 {"query": query.strip()},
             )
 
+            # Normalize the result shape only; do not remove nodes or relations.
             normalized = extract_graph_from_context(ctx)
+
+            # print(f'NODES:\n{normalized["nodes"]}')
+
             logger.info(
                 "Retrieved graph: %d nodes, %d relations",
                 len(normalized["nodes"]),
                 len(normalized["relations"]),
             )
 
-            filtered = filter_graph_to_copter_schema(
-                normalized,
-                self.entity_labels,
-                self.relation_labels,
-            )
+            self.graph_data = normalized
+            self.atoms = graph_atom_values(normalized)
 
-            logger.info(
-                "Graph after COPTER schema filtering: %d nodes, %d relations",
-                len(filtered["nodes"]),
-                len(filtered["relations"]),
-            )
-
-            self.graph_data = filtered
-            self.atoms = graph_atom_values(filtered)
-            return self.serialize(filtered)
+            return self.serialize(normalized)
 
         except Exception as exc:
             logger.exception("Graph search failed for query=%r", query)
             raise ValueError(f"Graph search failed: {exc}") from exc
 
-    def serialize(
-        self,
-        search_result: Mapping[str, Any],
-    ) -> dict[str, list[dict[str, Any]]]:
-        """Return graph data in the standardized nodes/relations response shape."""
-        normalized = normalize_graph_result(search_result)
-        return {
-            "nodes": normalized["nodes"],
-            "relations": normalized["relations"],
-        }
+    def serialize(self, search_result: Mapping[str, Any]) -> GraphResponse:
+        # if isinstance(search_result.get("relations"), list):
+        #     relations = search_result["relations"]
+        # else:
+        #     relations = normalize_graph_result(search_result)["relations"]
+        relations = search_result["relations"]
+        nodes = search_result["nodes"]
 
-    def get_atoms(self, graph_result: Mapping[str, Any]) -> set[str]:
-        """Extract unique identifiers, labels, properties, and relation types."""
-        return graph_atom_values(graph_result)
+        facts: list[dict[str, Any]] = []
+
+        for node in nodes:
+            facts.append({node["entity_type"]: [node["label"]]})
+
+        for rel in relations:
+            pred = first_present(rel, ("relation_type", "predicate", "type", "label"))
+            if not pred:
+                continue
+
+            normalized_pred = str(pred).strip().lower().replace(" ", "_")
+            head = first_present(rel, ("head_text", "head", "source", "from"))
+            tail = first_present(rel, ("tail_text", "tail", "target", "to"))
+
+            if head is not None or tail is not None:
+                args = [arg for arg in (head, tail) if arg is not None]
+            elif isinstance(rel.get("args"), list):
+                args = rel["args"]
+            else:
+                args = []
+
+            facts.append({normalized_pred: args})
+
+        return GraphResponse(facts=facts)

@@ -29,7 +29,9 @@ logger = logging.getLogger(__name__)
 _prolog_service_instance: PrologService | None = None
 _rule_index_cache: Dict[str, str] = {}
 
-INDEX_PATH = Path("data/rules/index.json")
+INDEX_PATH = (
+    Path(__file__).resolve().parent.parent.parent / "data" / "rules" / "index.json"
+)
 
 
 @dataclass
@@ -207,6 +209,33 @@ def _load_rule_index() -> dict[str, str]:
 
     return mapping
 
+def _load_provenance_index(index_path: Path) -> dict[str, str]:
+    if not index_path.exists():
+        logger.warning("Rule index not found at %s", index_path)
+        return {}
+
+    try:
+        with index_path.open(encoding="utf-8") as f:
+            entries = json.load(f)
+
+        mapping: dict[str, str] = {}
+        for entry in entries:
+            rule_path = entry.get("prolog_path")
+            provenance_path = entry.get("provenance_path")
+            if not rule_path or not provenance_path:
+                continue
+
+            rule_id = Path(rule_path).stem
+            path = Path(provenance_path)
+            if not path.is_absolute():
+                path = index_path.parent / path
+            mapping[rule_id] = str(path.resolve())
+
+        return mapping
+    except Exception:
+        logger.exception("Failed to load provenance index")
+        return {}
+
 
 def get_prolog_service() -> PrologService:
     """
@@ -223,7 +252,12 @@ def get_prolog_service() -> PrologService:
     if _prolog_service_instance is None:
         try:
             # We pass the index cache to the service so it can resolve paths
-            _prolog_service_instance = PrologService(rule_index=_rule_index_cache)
+            _prolog_service_instance = PrologService(
+                rule_index=_rule_index_cache,
+                entity_labels=extraction_settings.entity_labels,
+                relation_labels=extraction_settings.relation_labels,
+                provenance_index=_load_provenance_index(INDEX_PATH),
+            )
         except Exception as e:
             logger.error(f"Critical: Failed to initialize Prolog Engine: {e}")
             raise RuntimeError(f"Prolog Engine Initialization Failed: {e}")

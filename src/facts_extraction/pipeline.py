@@ -35,24 +35,24 @@ def build_pipeline(settings: ExtractionSettings, json_path: Path | None = None):
         model_name="all-MiniLM-L6-v2",
     )
 
-    builder.community_embedder(
-        embedding_method="sentence_transformer",
-        model_name="all-MiniLM-L6-v2",
-    )
+    # builder.community_embedder(
+    #     embedding_method="sentence_transformer",
+    #     model_name="all-MiniLM-L6-v2",
+    # )
 
-    builder.community_detector(
-        method="leiden",
-        levels=1,
-        resolution=1.0,
-    )
+    # builder.community_detector(
+    #     method="leiden",
+    #     levels=1,
+    #     resolution=1.0,
+    # )
 
-    builder.community_summarizer(
-        base_url=model.base_url,
-        api_key=model.api_key,
-        model=model.model,
-        top_k=10,
-        temperature=model.temperature,
-    )
+    # builder.community_summarizer(
+    #     base_url=model.base_url,
+    #     api_key=model.api_key,
+    #     model=model.model,
+    #     top_k=10,
+    #     temperature=model.temperature,
+    # )
 
     # Передаємо початковий json_output, щоб вузол graph_writer гарантовано ініціалізувався в пайплайні
     builder.graph_writer(json_output=str(json_path) if json_path else "output/tmp.json")

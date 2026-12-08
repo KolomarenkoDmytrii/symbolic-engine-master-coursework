@@ -88,7 +88,7 @@ def _build_community_index(settings: ExtractionSettings) -> None:
 
     executor = builder.build()
 
-    executor = builder.build(verbose=True)
+    # executor = builder.build(verbose=True)
     executor.run()
 
 
@@ -117,11 +117,14 @@ def extract_facts(
 
     logger.info("Found %d .rst files under %s", len(rst_files), docs_root)
 
-    # Pass rst_settings if RstTextExtractor supports configuration; fallback safely otherwise
-    try:
-        extractor = RstTextExtractor(rst_settings)
-    except TypeError:
-        extractor = RstTextExtractor()
+    # # Pass rst_settings if RstTextExtractor supports configuration; fallback safely otherwise
+    # try:
+    #     extractor = RstTextExtractor(rst_settings)
+    # except TypeError:
+    #     extractor = RstTextExtractor()
+
+    # Instantiate RstTextExtractor without arguments as it does not use RstSettings
+    extractor = RstTextExtractor()
 
     part_paths: list[Path] = []
     cached_part_paths: list[Path] = []

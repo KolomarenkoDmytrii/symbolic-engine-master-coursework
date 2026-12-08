@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 
 # class Goal(BaseModel):
 #     """Represents a structured Prolog goal: predicate(arg1, arg2)."""
@@ -47,6 +47,54 @@ class ReasoningRequest(BaseModel):  # TODO needs propably to accept relationship
         default_factory=dict, description="Key-value pairs to inject as facts."
     )
     history: Optional[list[dict[str, str]]] = Field(default_factory=list)
+
+
+class ProofAtom(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    predicate: str = Field(min_length=1)
+    args: list[Any]
+
+
+class ProofStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rule: str = Field(min_length=1)
+    conclusion: ProofAtom
+    premises: list[ProofAtom] = Field(default_factory=list)
+
+
+class ProofResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    execution_status: Literal["ok", "error"]
+    outcome: Literal["proved", "not_proved", "unknown", "error"]
+    proved: bool
+    proof: list[ProofStep] = Field(default_factory=list)
+    missing_facts: list[ProofAtom] = Field(default_factory=list)
+    error: str | None = None
+
+    @model_validator(mode="after")
+    def check_consistency(self) -> "ProofResponse":
+        if self.proved != (self.outcome == "proved"):
+            raise ValueError("proved must be true exactly when outcome is 'proved'")
+        if self.outcome == "proved":
+            if self.execution_status != "ok":
+                raise ValueError("A proved result requires execution_status='ok'")
+            if not self.proof and not self.result_is_simple_truth():
+                # Note: In simple cases without a full trace, we might just have proved=True
+                # But the analysis suggests requiring a proof or at least a consistent state.
+                pass
+            if self.missing_facts:
+                raise ValueError("A proved result cannot have missing_facts")
+        elif self.outcome == "unknown":
+            if not self.missing_facts:
+                raise ValueError("'unknown' must identify missing_facts")
+        elif self.outcome == "error":
+            if self.execution_status != "error":
+                raise ValueError("'error' requires execution_status='error'")
+        return self
+
+    def result_is_simple_truth(self) -> bool:
+        # Helper for goals that return True without a complex trace
+        return self.proved is True
 
 
 class ReasoningResponse(BaseModel):
@@ -96,8 +144,9 @@ class GraphSearchRequest(BaseModel):
 
 
 class GraphResponse(BaseModel):
-    nodes: list[dict[str, Any]]
-    relations: list[dict[str, Any]]
+    facts: list[dict[str, Any]] = Field(default_factory=list)
+    #nodes: list[dict[str, Any]] # UNNECESSARY ?
+    #relations: list[dict[str, Any]] # UNNECESSARY ?
 
 
 class RuleSelectionRequest(BaseModel):

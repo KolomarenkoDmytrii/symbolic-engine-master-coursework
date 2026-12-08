@@ -77,13 +77,15 @@ async def query_graph_endpoint(
 ) -> GraphResponse:
     try:
         # 1. Perform the search
-        raw_result = await service.search(request.query)
+        # raw_result = await service.search(request.query)
+        result = await service.search(request.query)
 
         # 2. Standardize the output to match GraphResponse schema
         # This is crucial to avoid the 500 error caused by FastAPI validation
-        standardized_result = service.serialize(raw_result)
+        # standardized_result = service.serialize(raw_result)
 
-        return standardized_result
+        # return standardized_result
+        return result
 
     except ValueError as exc:
         # This handles logic errors (e.g. malformed query) as 400/422
