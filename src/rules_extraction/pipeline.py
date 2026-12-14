@@ -1,26 +1,61 @@
+"""Provides organized pipeline for rules extraction from documents."""
+
 from __future__ import annotations
+
+from typing import Any, NamedTuple
 
 import hashlib
 import sys
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+
+from langchain_core.runnables import Runnable
 
 from ..config import RstSettings
-from ..docs.text_extraction import RstBlockExtractor, TextChunker
+from ..docs.text_extraction import RstBlockExtractor, chunk_text
 from .compilation import atomic_write_json, atomic_write_text, render_prolog
 from .extraction import fallback_metadata, invoke_extractor, timed_invoke
+from .models import (
+    ExtractionInput,
+    RuleBatch,
+    MetadataInput,
+    DocumentMetadata,
+    RulesPipelineConfig,
+    ProvenanceData,
+    ProvenanceResult,
+    FileProcessResult,
+    PrologRule,
+    OutputT,
+)
 
-# CLEANED: Only import the robust engine models
-from .models import PrologRule
+logger = logging.getLogger(__name__)
+
+
+class _ChunkExtractionResult(NamedTuple):
+    """Extracted by LLM chain rules."""
+    rules: list[PrologRule]
+    summaries: list[str]
+    errors: list[dict[str, Any]]
 
 
 def _extract_chunks(
     source: Path,
     chunks: list[str],
-    extractor: Any,
-) -> tuple[list[PrologRule], list[str], list[dict[str, Any]]]:
-    """Extract rules and summaries, recording failures per chunk."""
+    extractor: Runnable[ExtractionInput, RuleBatch],
+) -> _ChunkExtractionResult:
+    """Extract rules and summaries, recording failures per chunk.
+
+    Args:
+        source (Path): A path to a source document. It is used 
+            to indicate from where rules are extracting.
+        chunks (list[str]): A list of chunks from a document to be processed.
+        extractor (langchain_core.runnables.Runnable[ExtractionInput, RuleBatch]):
+            LangChain LLM chain that extracts rules from a chunk.
+    
+    Returns:
+        _ChunkExtractionResult: 
+    """
     all_rules: list[PrologRule] = []
     summaries: list[str] = []
     chunk_errors: list[dict[str, Any]] = []
@@ -35,7 +70,7 @@ def _extract_chunks(
             summary = batch.summary.strip()
             if summary:
                 summaries.append(summary)
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             error_text = f"{type(exc).__name__}: {exc}"
             print(f"ERROR processing chunk {label}: {error_text}", file=sys.stderr)
             chunk_errors.append({"chunk": index, "error": error_text})
@@ -45,7 +80,14 @@ def _extract_chunks(
 
 
 def _deduplicate_rules(all_rules: list[PrologRule]) -> list[PrologRule]:
-    """Deduplicate rules by their full rendered Prolog clause."""
+    """Deduplicate rules by their full rendered Prolog clause.
+    
+    Args:
+        all_rules (list[PrologRule]): All extracted Prolog rules with possible duplicates.
+
+    Returns:
+         list[PrologRule]: The same rules as in `all_rules`, but deduplicated.
+    """
     unique_rules: dict[str, PrologRule] = {}
 
     for rule in all_rules:
@@ -58,126 +100,151 @@ def _deduplicate_rules(all_rules: list[PrologRule]) -> list[PrologRule]:
 
 
 def _generate_metadata(
-    source: Path,
     relative_path: str,
     summaries: list[str],
-    metadata_chain: Any,
-) -> Any:
-    """Generate metadata, falling back if the metadata chain fails."""
+    metadata_chain: Runnable[MetadataInput, DocumentMetadata],
+) -> OutputT:
+    """Generate metadata, falling back if the metadata chain fails.
+    
+    Args:
+        relative_path(str): A path to a source document.
+        summaries (list[str]): A set of summaries what are used for rules search.
+        metadata_chain (langchain_core.runnables.Runnable[MetadataInput, DocumentMetadata]):
+            A LLM chain that extracts rules metadata.
+
+    Returns:
+         OutputT: Result of `metadata_chain` execution.
+    """
     summary_text = "\n".join(f"- {summary}" for summary in summaries)
     if not summary_text:
         summary_text = "No prose summaries were produced."
 
     try:
         return timed_invoke(
-            f"{source} metadata",
+            f"{relative_path} metadata",
             metadata_chain,
             {
                 "source_path": relative_path,
                 "summaries": summary_text,
             },
         )
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         print(
-            f"WARNING: metadata generation failed for {source}: {exc}",
+            f"WARNING: metadata generation failed for {relative_path}: {exc}",
             file=sys.stderr,
         )
         return fallback_metadata(relative_path)
 
 
-def _build_provenance(
-    *,
-    relative_path: str,
-    source_hash: str,
-    metadata: Any,
-    status: str,
-    rules: list[PrologRule],
-    summaries: list[str],
-    chunk_errors: list[dict[str, Any]],
-    output_path: Path,
-) -> dict[str, Any]:
-    """Build the JSON provenance record."""
-    return {
-        "source_path": relative_path,
-        "source_sha256": source_hash,
-        "description": metadata.description,
-        "domain": metadata.domain,
-        "status": status,
-        "rule_count": len(rules),
-        "summaries": summaries,
-        "chunk_errors": chunk_errors,
-        "rules": [rule.model_dump() for rule in rules],
-        "prolog_path": output_path.as_posix(),
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-    }
+def _write_provenance(data: ProvenanceData) -> ProvenanceResult:
+    """Calculate status and write the provenance JSON file.
+    
+    Args:
+        data (ProvenanceData): Metadata of extracted rules.
 
+    Returns:
+        ProvenanceResult: A description of a rule artifact.
+    """
+    provenance_path = Path(f"{data.output_path}.json")
+    source_hash = hashlib.sha256(data.source.read_bytes()).hexdigest()
 
-def process_file(
-    source: Path,
-    input_root: Path,
-    output_root: Path,
-    extractor: Any,
-    metadata_chain: Any,
-    rst_settings: RstSettings | None = None,
-) -> dict[str, Any]:
-    """Process an RST document, extract rules and summaries, and compile artifacts."""
-    relative_source = source.relative_to(input_root)
-    relative_path = relative_source.as_posix()
-
-    settings = rst_settings or RstSettings()
-    blocks = RstBlockExtractor(settings=settings).extract(source)
-    chunks = TextChunker(limit=settings.chunk_limit).chunk(blocks)
-
-    all_rules, summaries, chunk_errors = _extract_chunks(
-        source,
-        chunks,
-        extractor,
-    )
-
-    rules = _deduplicate_rules(all_rules)
-    metadata = _generate_metadata(
-        source,
-        relative_path,
-        summaries,
-        metadata_chain,
-    )
-
-    output_path = (output_root / relative_source).with_suffix(".pl")
-    atomic_write_text(output_path, render_prolog(rules) + "\n")
-
-    provenance_path = Path(f"{output_path}.json")
-    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
-    status = "complete"
-    if chunk_errors and not rules:
+    if data.chunk_errors and not data.rules:
         status = "failed"
-    elif chunk_errors:
+    elif data.chunk_errors:
         status = "partial"
     else:
         status = "complete"
 
-    provenance = _build_provenance(
-        relative_path=relative_path,
-        source_hash=source_hash,
-        metadata=metadata,
-        status=status,
-        rules=rules,
-        summaries=summaries,
-        chunk_errors=chunk_errors,
-        output_path=output_path,
-    )
-    atomic_write_json(provenance_path, provenance)
+    generated_at = datetime.now(timezone.utc).isoformat()
 
-    print(f"{source} -> {output_path} ({len(rules)} clauses, status={status})")
+    atomic_write_json(
+        provenance_path,
+        {
+            "source_path": data.relative_path,
+            "source_sha256": source_hash,
+            "description": data.metadata.description,
+            "domain": data.metadata.domain,
+            "status": status,
+            "rule_count": len(data.rules),
+            "summaries": data.summaries,
+            "chunk_errors": data.chunk_errors,
+            "rules": [rule.model_dump() for rule in data.rules],
+            "prolog_path": data.output_path.as_posix(),
+            "generated_at": generated_at,
+        },
+    )
+    return ProvenanceResult(
+        provenance_path=provenance_path,
+        status=status,
+        source_hash=source_hash,
+        generated_at=generated_at,
+    )
+
+
+def process_file(
+    source: Path,
+    config: RulesPipelineConfig,
+) -> FileProcessResult:
+    """Process an RST document, extract rules and summaries, and compile artifacts.
+    
+    Args:
+        source (Path): A path to a source document.
+        config (RulesPipelineConfig): Rules extraction settings.
+    
+    Returns:
+        FileProcessResult: A dictionary with metadata of extracted rules artifact.
+    """
+    relative_path = source.relative_to(config.input_root).as_posix()
+    settings = config.rst_settings or RstSettings()
+
+    all_rules, summaries, chunk_errors = _extract_chunks(
+        source=source,
+        chunks=chunk_text(
+            blocks=RstBlockExtractor(settings=settings).extract(source),
+            limit=settings.chunk_limit,
+        ),
+        extractor=config.extractor,
+    )
+
+    rules = _deduplicate_rules(all_rules)
+    metadata = _generate_metadata(
+        relative_path, summaries, config.metadata_chain
+    )
+
+    output_path = (
+        config.output_root / source.relative_to(config.input_root)
+    ).with_suffix(".pl")
+    atomic_write_text(output_path, render_prolog(rules) + "\n")
+
+    prov_res = _write_provenance(
+        ProvenanceData(
+            output_path=output_path,
+            source=source,
+            relative_path=relative_path,
+            metadata=metadata,
+            rules=rules,
+            summaries=summaries,
+            chunk_errors=chunk_errors,
+        )
+    )
+
+    logger.info(
+        "%s -> %s (%i clauses, status=%s)",
+        source,
+        output_path,
+        len(rules),
+        prov_res.status,
+    )
 
     return {
         "source_path": relative_path,
         "prolog_path": output_path.as_posix(),
-        "provenance_path": provenance_path.as_posix(),
+        "provenance_path": prov_res.provenance_path.as_posix(),
         "description": metadata.description,
         "domain": metadata.domain,
-        "status": status,
+        "status": prov_res.status,
         "rule_count": len(rules),
-        "source_sha256": source_hash,
+        "source_sha256": prov_res.source_hash,
         "chunk_errors": chunk_errors,
-        "generated_at": provenance["generated_at"],
+        "generated_at": prov_res.generated_at,
     }

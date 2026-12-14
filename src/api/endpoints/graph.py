@@ -19,7 +19,6 @@ from ..schemas import (
 from ..services.graph_service import GraphService
 from ...config import DOCS_DIR, RstSettings, extraction_settings
 from ...facts_extraction.extraction import extract_facts
-from ...docs.text_extraction import RstTextExtractor
 
 router = APIRouter(
     prefix="/graph",
@@ -47,27 +46,26 @@ async def _call_maybe_async(func: Any, *args: Any, **kwargs: Any) -> Any:
 async def _run_graph_extraction(
     service: GraphService,
     docs_dir: Path,
-) -> list[str]:
+) -> None:
     """Trigger knowledge graph extraction from DOCS_DIR."""
     rst_settings = RstSettings()
     output_dir = Path("./output")
 
     # Запускаємо синхронну extract_facts у окремому потоці, щоб не блокувати FastAPI event loop
-    merged_path = await asyncio.to_thread(
+    await asyncio.to_thread(
         extract_facts,
         docs_root=docs_dir,
         settings=extraction_settings,
-        rst_settings=rst_settings,
         output_dir=output_dir,
     )
 
-    # Повертаємо список оброблених файлів (або шлях до результату) для GraphExtractionResponse
-    parts_dir = output_dir / "parts"
-    if parts_dir.exists():
-        return [
-            p.stem.replace("__", "/") + ".rst" for p in sorted(parts_dir.glob("*.json"))
-        ]
-    return [str(merged_path)]
+    # # Повертаємо список оброблених файлів (або шлях до результату) для GraphExtractionResponse
+    # parts_dir = output_dir / "parts"
+    # if parts_dir.exists():
+    #     return [
+    #         p.stem.replace("__", "/") + ".rst" for p in sorted(parts_dir.glob("*.json"))
+    #     ]
+    # return [str(merged_path)]
 
 
 @router.post("/query", response_model=GraphResponse)
@@ -112,7 +110,7 @@ async def extract_graph_endpoint(
     )
 
     try:
-        processed_files = await _run_graph_extraction(
+        await _run_graph_extraction(
             service=service,
             docs_dir=docs_dir,
         )
@@ -125,7 +123,7 @@ async def extract_graph_endpoint(
         #         "atoms": atoms,
         #     }
         # )
-        return {"processed_files": processed_files}
+        return {"processed": True}
 
     except LookupError as exc:
         traceback.print_exc()

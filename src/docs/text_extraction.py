@@ -1,7 +1,10 @@
+"""Text extraction utils, in particular from RST files."""
+
+from typing import Optional, Iterator, Iterable
+
 import io
 import sys
 from pathlib import Path
-from typing import Iterable
 
 from docutils import nodes
 from docutils.core import publish_doctree
@@ -9,43 +12,63 @@ from docutils.core import publish_doctree
 from ..config import RstSettings
 
 
-class RstParser:
-    """Parses RST source into a docutils doctree."""
-
-    @staticmethod
-    def parse(path: Path, warnings: io.StringIO | None = None):
-        source = path.read_text(encoding="utf-8")
-        return publish_doctree(
-            source,
-            settings_overrides={
-                "report_level": 5,
-                "halt_level": 6,
-                "warning_stream": warnings if warnings is not None else io.StringIO(),
-            },
-        )
+def find_rst_files(docs_dir: Path) -> Iterator[Path]:
+    """Yield .rst paths under docs_dir without collecting the full list."""
+    yield from docs_dir.rglob("*.rst")
 
 
-class RstTextExtractor:
-    """Produces plain text for each RST file as a single string."""
+def _parse_rst(path: Path, warnings: Optional[io.StringIO] = None) -> nodes.document:
+    """
+    Parses RST source into a docutils doctree.
 
-    def __init__(self, parser: RstParser | None = None):
-        self.parser = parser or RstParser()
+    Args:
+        path (Path): A path to a parsed file.
+        warnings (Optional[io.StringIO]): An I/O stream of `docutils` warnings.
 
-    def extract(self, path: Path) -> str:
-        doctree = self.parser.parse(path)
-        return doctree.astext().strip()
+    Returns:
+        docutils.nodes.document: A tree of the parsed document.
+    """
+    source = path.read_text(encoding="utf-8")
+    return publish_doctree(
+        source,
+        settings_overrides={
+            "report_level": 5,
+            "halt_level": 6,
+            "warning_stream": warnings if warnings is not None else io.StringIO(),
+        },
+    )
 
 
-class RstBlockExtractor:
+def exctract_text(file_path: Path) -> str:
+    """
+    Extracts text from document file.
+
+    Args:
+        file_path (Path): A path to a document file from which to extract text.
+
+    Returns:
+        str: An extracted text.
+    """
+    return _parse_rst(file_path).astext().strip()
+
+
+class RstBlockExtractor: # pylint: disable=too-few-public-methods
     """Extracts labelled, section-aware text blocks from RST files."""
 
-    def __init__(self, settings: RstSettings, parser: RstParser | None = None):
+    def __init__(self, settings: RstSettings):
         self.settings = settings
-        self.parser = parser or RstParser()
 
     def extract(self, path: Path) -> list[str]:
+        """Extracts text devided by blocks from a document file.
+
+        Args:
+            path (Path): A path to a document file from which to extract text.
+
+        Returns:
+            list[str]: Blocks of extracted text.
+        """
         warnings = io.StringIO()
-        doctree = self.parser.parse(path, warnings)
+        doctree = _parse_rst(path, warnings)
 
         if warnings.getvalue().strip():
             print(
@@ -136,33 +159,39 @@ class RstBlockExtractor:
         blocks.append(f"Section: {section}\n{label}: {text}")
 
 
-class TextChunker:
-    """Groups blocks into bounded chunks without splitting blocks unnecessarily."""
+def chunk_text(blocks: Iterable[str], limit: int = 12_000) -> list[str]:
+    """
+    Groups blocks into bounded chunks without splitting blocks unnecessarily.
 
-    def __init__(self, limit: int = 12_000):
-        if limit <= 0:
-            raise ValueError("Chunk limit must be a positive integer.")
-        self.limit = limit
+    Args:
+        blocks (Iterable[str]): An iterable of text blocks.
+        limit (int): Maximum character limit for each chunk.
 
-    def chunk(self, blocks: Iterable[str]) -> list[str]:
-        chunks: list[str] = []
-        current = ""
+    Returns:
+        list[str]: A list of bounded text chunks.
+    """
+    if limit <= 0:
+        raise ValueError("Chunk limit must be a positive integer.")
 
-        for block in blocks:
-            for piece in self._split_long_block(block):
-                candidate = f"{current}\n\n{piece}".strip()
-                if current and len(candidate) > self.limit:
-                    chunks.append(current)
-                    current = piece
-                else:
-                    current = candidate
+    chunks: list[str] = []
+    current = ""
 
-        if current:
-            chunks.append(current)
-        return chunks
+    for block in blocks:
+        # Split blocks that are individually larger than the limit
+        pieces = (
+            [block[i : i + limit] for i in range(0, len(block), limit)]
+            if len(block) > limit
+            else [block]
+        )
 
-    def _split_long_block(self, block: str) -> list[str]:
-        """Split an oversized block without dropping any characters."""
-        if len(block) <= self.limit:
-            return [block]
-        return [block[i : i + self.limit] for i in range(0, len(block), self.limit)]
+        for piece in pieces:
+            candidate = f"{current}\n\n{piece}".strip()
+            if current and len(candidate) > limit:
+                chunks.append(current)
+                current = piece
+            else:
+                current = candidate
+
+    if current:
+        chunks.append(current)
+    return chunks

@@ -66,12 +66,12 @@ class ExtractionSettings:
     builder_name: str
     entity_labels: Sequence[str]
     relation_labels: Sequence[str]
-    graph_store: retrico.FalkorDBLiteConfig
+    graph_store: retrico.BaseStoreConfig # retrico.FalkorDBLiteConfig
     limits: BatchLimits = BatchLimits()
     chunk_method: str = "paragraph"
 
 
-_labels: Labels = {"entity_labels": [], "relation_labels": []}
+_labels: Labels = {"entity_labels": [], "relation_labels": [], "atoms": []}
 with open(
     Path(os.environ["CONFIG_DIR"]) / "labels.json", encoding="utf-8"
 ) as labels_file:

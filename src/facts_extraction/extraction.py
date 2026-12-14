@@ -1,4 +1,10 @@
+"""
+The facts extraction from RST documents and building a knowledge graph.
+"""
+
 from __future__ import annotations
+
+from typing import Optional
 
 import logging
 import os
@@ -7,20 +13,66 @@ import json
 
 import retrico
 
-from ..config import ExtractionSettings, RstSettings
-from ..docs.rst_loading import find_rst_files
-from ..docs.text_extraction import RstTextExtractor
-from .merge import merge_json_arrays
-from .pipeline import build_pipeline
+from ..config import ExtractionSettings
+from ..docs.text_extraction import exctract_text, find_rst_files
 
 logger = logging.getLogger(__name__)
+
+
+def _build_grah_extractor(
+    settings: ExtractionSettings, json_path: Optional[Path] = None
+) -> retrico.core.dag.DAGExecutor:
+    """
+    Build a RetriCo pipeline that writes extracted graph data to a graph database and JSON.
+
+    Args:
+        settings (ExtractionSettings): The graph extraction settings object.
+        json_path (Optional[Path]): A path to a JSON export.
+    """
+    model = settings.model
+    entity_labels = list(settings.entity_labels)
+    relation_labels = list(settings.relation_labels)
+
+    builder = retrico.RetriCoBuilder(name=settings.builder_name)
+    builder.graph_store(settings.graph_store)
+    builder.chunker(method=settings.chunk_method)
+
+    builder.ner_llm(
+        base_url=model.base_url,
+        api_key=model.api_key,
+        model=model.model,
+        labels=entity_labels,
+        temperature=model.temperature,
+    )
+
+    builder.relex_llm(
+        base_url=model.base_url,
+        api_key=model.api_key,
+        model=model.model,
+        entity_labels=entity_labels,
+        relation_labels=relation_labels,
+        temperature=model.temperature,
+    )
+
+    builder.entity_embedder(
+        embedding_method="sentence_transformer",
+        model_name="all-MiniLM-L6-v2",
+    )
+
+    builder.graph_writer(json_output=str(json_path) if json_path else "output/tmp.json")
+    return builder.build(verbose=True)
 
 
 def _ingest_cached_parts(
     part_paths: list[Path],
     settings: ExtractionSettings,
 ) -> None:
-    """Restore graph data from existing RetriCo JSON exports."""
+    """Restore graph data from existing RetriCo JSON exports.
+
+    Args:
+        part_paths (list[Path]): A list of paths to files of JSON exports.
+        settings (ExtractionSettings): The graph extraction settings object.
+    """
     records: list[dict] = []
 
     for path in part_paths:
@@ -37,7 +89,7 @@ def _ingest_cached_parts(
             )
 
     if records:
-        graph_store = _resolve_graph_store(settings.graph_store)
+        graph_store = settings.graph_store
         retrico.ingest_data(
             data=records,
             store_config=graph_store,
@@ -45,35 +97,26 @@ def _ingest_cached_parts(
         logger.info("Re-ingested %d cached exports into the graph store", len(records))
 
 
-def _resolve_graph_store(graph_store_cfg: object) -> object:
-    """Ensure graph_store config is passed in a format accepted by RetriCo."""
-    if isinstance(graph_store_cfg, dict):
-        return retrico.GraphStoreConfig(**graph_store_cfg)
-    return graph_store_cfg
-
-
 def _build_community_index(settings: ExtractionSettings) -> None:
+    """Build index of a knowledge graph communities, that is used for graph search.
+
+    Args:
+        settings (ExtractionSettings): The graph extraction settings object.
+    """
     model = settings.model
-    graph_store = _resolve_graph_store(settings.graph_store)
+    graph_store = settings.graph_store
 
     builder = retrico.RetriCoCommunity(name=f"{settings.builder_name}_communities")
     builder.graph_store(graph_store)
     builder.vector_store(retrico.GraphDBVectorConfig())
 
-    # Keep the existing extraction components and graph_writer configuration.
-    # builder.graph_writer(json_output=json_path)
-
-    # Add entity embeddings to the graph-building pipeline.
-    # builder.entity_embedder(
-    #     embedding_method="sentence_transformer",
-    #     model_name="all-MiniLM-L6-v2",
-    # )
-
+    # Set up communitu decector method and its settings.
     builder.detector(
         method="leiden",
         levels=1,
         resolution=1.0,
     )
+    # LLM summarizer of a particular community
     builder.summarizer(
         base_url=model.base_url,
         api_key=model.api_key,
@@ -81,50 +124,41 @@ def _build_community_index(settings: ExtractionSettings) -> None:
         top_k=10,
         temperature=model.temperature,
     )
+    # Settings for sentence embeddings
     builder.embedder(
         embedding_method="sentence_transformer",
         model_name="all-MiniLM-L6-v2",
     )
 
     executor = builder.build()
-
-    # executor = builder.build(verbose=True)
     executor.run()
 
 
-def extract_facts(
+def _process_rst_files(
     docs_root: Path,
+    parts_dir: Path,
     settings: ExtractionSettings,
-    rst_settings: RstSettings,
-    output_dir: Path | None = None,
-    force_rebuild_communities: bool = True,
-    rebuild_graph_from_cache: bool = True,
-) -> Path:
-    """Extract facts, merge JSON exports, then build the community index."""
-    out = output_dir or (docs_root / "output")
-    parts_dir = out / "parts"
-    parts_dir.mkdir(parents=True, exist_ok=True)
-    merged_path = out / "facts.json"
+) -> tuple[list[Path], list[Path], bool]:
+    """
+    Process RST files, extract text, and run the extraction pipeline.
 
+    Args:
+        docs_root (Path): Path to a directory with processed documents.
+        parts_dir (Path): Path to directory where parts of graph extraction are stored.
+        settings (ExtractionSettings): The graph extraction settings object.
+
+    Returns:
+        tuple[list[Path], list[Path], bool]:
+            1) JSON exports of particular documents extraction.
+            2) Paths to cached exports.
+            3) Whether new exports were produced.
+    """
     rst_files = sorted(find_rst_files(docs_root))
     if not rst_files:
         logger.warning("No .rst files found under %s", docs_root)
-        merged_path.write_text(
-            '{"entities": [], "relations": []}\n',
-            encoding="utf-8",
-        )
-        return merged_path
+        return [], [], False
 
     logger.info("Found %d .rst files under %s", len(rst_files), docs_root)
-
-    # # Pass rst_settings if RstTextExtractor supports configuration; fallback safely otherwise
-    # try:
-    #     extractor = RstTextExtractor(rst_settings)
-    # except TypeError:
-    #     extractor = RstTextExtractor()
-
-    # Instantiate RstTextExtractor without arguments as it does not use RstSettings
-    extractor = RstTextExtractor()
 
     part_paths: list[Path] = []
     cached_part_paths: list[Path] = []
@@ -132,29 +166,20 @@ def extract_facts(
 
     for idx, rst_file in enumerate(rst_files, start=1):
         rel = rst_file.relative_to(docs_root)
-        slug = str(rel.with_suffix("")).replace(os.sep, "__")
-        json_path = parts_dir / f"{slug}.json"
+        json_path = parts_dir / f"{str(rel.with_suffix("")).replace(os.sep, "__")}.json"
 
         if json_path.exists():
             logger.info(
-                "[%d/%d] Skipping %s (already processed)",
-                idx,
-                len(rst_files),
-                rel,
+                "[%d/%d] Skipping %s (already processed)", idx, len(rst_files), rel
             )
             part_paths.append(json_path)
             cached_part_paths.append(json_path)
             continue
 
         try:
-            plain_text = extractor.extract(rst_file)
-        except Exception:
-            logger.exception(
-                "[%d/%d] Failed to parse RST %s",
-                idx,
-                len(rst_files),
-                rel,
-            )
+            plain_text = exctract_text(rst_file)
+        except OSError:
+            logger.exception("[%d/%d] Failed to parse RST %s", idx, len(rst_files), rel)
             continue
 
         if not plain_text or not plain_text.strip():
@@ -168,18 +193,14 @@ def extract_facts(
             rel,
             len(plain_text),
         )
-
         source_text = f"Source: {rel}\n\n{plain_text}"
-        pipeline = build_pipeline(settings, json_path=json_path)
+        pipeline = _build_grah_extractor(settings, json_path=json_path)
 
         try:
             pipeline.run(texts=[source_text])
-        except Exception:
+        except Exception:  # pylint: disable=broad-exception-caught
             logger.exception(
-                "[%d/%d] Extraction failed for %s",
-                idx,
-                len(rst_files),
-                rel,
+                "[%d/%d] Extraction failed for %s", idx, len(rst_files), rel
             )
             continue
 
@@ -194,8 +215,35 @@ def extract_facts(
                 json_path,
             )
 
-    logger.info("Merging %d part files into %s", len(part_paths), merged_path)
-    merge_json_arrays(part_paths, merged_path)
+    return part_paths, cached_part_paths, has_new_extractions
+
+
+def extract_facts(
+    docs_root: Path,
+    settings: ExtractionSettings,
+    output_dir: Optional[Path] = None,
+    force_rebuild_communities: bool = True,
+    rebuild_graph_from_cache: bool = True,
+) -> None:
+    """
+    Extract facts from documents to the knowledge graph, merge JSON exports,
+    then build the community index.
+
+    Args:
+        docs_root (Path): Path to a directory with processed documents.
+        settings (ExtractionSettings): The graph extraction settings object.
+        output_dir (Optional[Path]): A path to a directory where exports are stored.
+        force_rebuild_communities (bool): If true, communites are reindexed.
+        rebuild_graph_from_cache (bool): If true, the knowlefge graph is rebuild
+            from cached JSON exports.
+    """
+    out = output_dir or (docs_root / "output")
+    parts_dir = out / "parts"
+    parts_dir.mkdir(parents=True, exist_ok=True)
+
+    part_paths, cached_part_paths, has_new_extractions = _process_rst_files(
+        docs_root, parts_dir, settings
+    )
 
     graph_restored = False
     if rebuild_graph_from_cache and cached_part_paths:
@@ -204,21 +252,19 @@ def extract_facts(
 
     if not part_paths:
         logger.warning("No fact part files were produced; skipping community detection")
-        return merged_path
+        return
 
-    # Avoid re-running expensive LLM community summarization if nothing changed
     if not has_new_extractions and not force_rebuild_communities and not graph_restored:
         logger.info("No new facts extracted; skipping community index rebuild")
-        return merged_path
+        return
 
     logger.info("Building communities in the configured graph store")
     try:
         _build_community_index(settings)
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.exception("Community detection/indexing failed")
         raise RuntimeError(
             "Fact extraction completed, but community indexing failed"
         ) from exc
 
-    logger.info("Done. Merged graph written to %s", merged_path)
-    return merged_path
+    logger.info("The knowledge graph extraction is done")

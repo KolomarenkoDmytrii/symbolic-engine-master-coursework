@@ -16,6 +16,7 @@ from ...rules_extraction.extraction import build_chains
 from ...rules_extraction.models import (
     PrologRule,
     PrologPredicate,
+    RulesPipelineConfig,
 )  # Added robust models
 from ...config import api_settings
 
@@ -406,13 +407,13 @@ class RuleService:
 
         for source in rst_files:
             try:
-                result = process_file(
-                    source=source,
+                rules_pipeline_config = RulesPipelineConfig(
                     input_root=docs_dir,
                     output_root=self.rules_dir,
                     extractor=extractor,
                     metadata_chain=metadata_chain,
                 )
+                result = process_file(source, rules_pipeline_config)
                 all_extracted_rules_metadata.append(result)
 
                 prov_path = Path(result["provenance_path"])

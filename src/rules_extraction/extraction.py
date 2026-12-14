@@ -1,25 +1,34 @@
+"""
+Module for extracting logical rules from source text using LLM chains.
+"""
+
 from __future__ import annotations
 
-from typing import Any
+from typing import cast
 
 import os
 import sys
 from time import perf_counter
-from pathlib import Path
 import logging
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.messages import SystemMessage
+from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from openai import APIError, LengthFinishReasonError
 from pydantic import ValidationError, SecretStr
 
 from ..config import extraction_settings
 
-# CLEANED: Only import what is actually used in the new engine
-from .models import DocumentMetadata, RuleBatch, RuleIR
-from .compilation import atomic_write_json, atomic_write_text, render_prolog
+from .models import (
+    DocumentMetadata,
+    RuleBatch,
+    ExtractionInput,
+    MetadataInput,
+    InputT,
+    OutputT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,8 +114,9 @@ METADATA_PROMPT = ChatPromptTemplate.from_messages(
         (
             "system",
             "Write a specific and descriptive 4-6 sentences description "
-            "(so it covers what functionality is described and what problems are solved or described) "
-            "and a short subject domain phrase. Use only the source path and chunk summaries.",
+            "(so it covers what functionality is described and what problems are "
+            "solved or described) and a short subject domain phrase. Use only the source path "
+            "and chunk summaries.",
         ),
         (
             "human",
@@ -116,8 +126,19 @@ METADATA_PROMPT = ChatPromptTemplate.from_messages(
 )
 
 
-def timed_invoke(label: str, chain: Any, inputs: dict[str, Any]) -> Any:
-    """Execute a chain invocation with execution time measurement."""
+def timed_invoke(
+    label: str, chain: Runnable[InputT, OutputT], inputs: InputT
+) -> OutputT:
+    """Execute a chain invocation with execution time measurement.
+
+    Args:
+        label (str): A name of a task.
+        chain (Runnable[InputT, OutputT]): An LangChain LLM chain.
+        inputs (InputT): Inputs to the LangChain LLM chain prompts.
+
+    Returns
+        OutputT: An result of `chain` execution.
+    """
     start = perf_counter()
     print(f"Starting {label}", flush=True)
     try:
@@ -127,21 +148,36 @@ def timed_invoke(label: str, chain: Any, inputs: dict[str, Any]) -> Any:
         print(f"{label} took {perf_counter() - start:.1f}s", flush=True)
 
 
-def format_validation_error(exc: Exception) -> str:
-    """Format Pydantic ValidationError cleanly."""
-    if isinstance(exc, ValidationError):
+def format_validation_error(exception: ValidationError) -> str:
+    """Format Pydantic ValidationError cleanly.
+
+    Args:
+        exception (ValidationError): An exception from Pydantic model validation.
+
+    Returns:
+        str: A cleaned validation error that can be passed to LLM.
+    """
+    if isinstance(exception, ValidationError):
         lines: list[str] = []
-        for err in exc.errors():
+        for err in exception.errors():
             loc = ".".join(str(part) for part in err.get("loc", ()))
             msg = err.get("msg", "Validation error")
             bad_val = err.get("input")
             lines.append(f"- {loc}: {msg} (rejected input: {bad_val!r})")
         return "\n".join(lines)[:3000]
-    return str(exc)[:3000]
+    return str(exception)[:3000]
 
 
 def validate_rule_vocabulary(batch: RuleBatch) -> None:
-    """Validate predicate vocabulary and enforce binary rule heads."""
+    """Validate predicate vocabulary and enforce binary rule heads.
+
+    Args:
+        batch (RuleBatch): Set of extracted by LLM rules.
+
+    Raises:
+        ValueError:
+            If rules is not correspond to their form, this exception with explanation is raised.
+    """
 
     body_allowed: dict[str, int] = {}
 
@@ -192,25 +228,36 @@ def validate_rule_vocabulary(batch: RuleBatch) -> None:
 
                 if expected_arity is None:
                     raise ValueError(
-                        f"Rule {rule_index}: predicate {predicate.name!r} is not in the configured vocabulary."
+                        f"Rule {rule_index}: predicate {predicate.name!r} "
+                        "is not in the configured vocabulary."
                     )
 
                 actual_arity = len(predicate.args)
 
                 if actual_arity != expected_arity:
                     raise ValueError(
-                        f"Rule {rule_index}: predicate {predicate.name}/{actual_arity} has the wrong arity; "
-                        f"expected /{expected_arity}."
+                        f"Rule {rule_index}: predicate {predicate.name}/{actual_arity} "
+                        f"has the wrong arity; expected /{expected_arity}."
                     )
 
 
 def invoke_extractor(
-    extractor: Any,
+    extractor: Runnable[InputT, OutputT],
     source_text: str,
     label: str,
     repair_attempts: int = 3,
 ) -> RuleBatch:
-    """Retry schema or validation failures with feedback."""
+    """Retry schema or validation failures with feedback.
+
+    Args:
+        extractor (Runnable[InputT, OutputT]): An LangChain LLM chain that extracts rules.
+        source_text (str): A text from which rules are extracted.
+        label (str): A label / name for this rules extraction task.
+        repair_attempts (int): How many times LLM chain can be reinvoked to fix validation errors.
+
+    Returns:
+         RuleBatch: Set of extracted rules from the provided source text.
+    """
     repair_feedback = "None."
 
     for attempt in range(repair_attempts + 1):
@@ -262,8 +309,21 @@ def build_chains(
     base_url: str,
     model_name: str,
     max_tokens: int = 40960,  # 20480
-) -> tuple[Any, Any]:
-    """Construct LangChain extraction and metadata chains."""
+) -> tuple[
+    Runnable[ExtractionInput, RuleBatch], Runnable[MetadataInput, DocumentMetadata]
+]:
+    """Construct LangChain extraction and metadata chains.
+
+    Args:
+        base_url (str): A base URL to OpenAI compatable endpoint that is used by LangChain.
+        model_name (str): A name / ID of a model that is used for rules extraction.
+        max_tokens (int): A maximum number of generated by LLM tokens.
+
+    Returns:
+        tuple[Runnable[ExtractionInput, RuleBatch], Runnable[MetadataInput, DocumentMetadata]]:
+            1) A rules extraction LLM chain.
+            2) Rules metadata extraction LLM chain.
+    """
     api_key = SecretStr(
         os.getenv("HF_TOKEN") or os.getenv("OPENAI_API_KEY") or "local-endpoint"
     )
@@ -275,7 +335,7 @@ def build_chains(
         temperature=0,  # 0
         timeout=720,
         max_retries=3,
-        max_tokens=max_tokens,
+        max_tokens=max_tokens,  # type: ignore[call-arg]  # Supported by ChatOpenAI at runtime
         # streaming=True,
     )
 
@@ -290,7 +350,10 @@ def build_chains(
         exponential_jitter_params={"initial": 2, "max": 20},
     )
 
-    extractor = EXTRACTION_PROMPT | structured_extractor
+    extractor = cast(
+        Runnable[ExtractionInput, RuleBatch],
+        EXTRACTION_PROMPT | structured_extractor,
+    )
 
     structured_metadata = llm.with_structured_output(
         DocumentMetadata,
@@ -302,56 +365,22 @@ def build_chains(
         exponential_jitter_params={"initial": 2, "max": 20},
     )
 
-    metadata_chain = METADATA_PROMPT | structured_metadata
+    metadata_chain = cast(
+        Runnable[MetadataInput, DocumentMetadata],
+        METADATA_PROMPT | structured_metadata,
+    )
     return extractor, metadata_chain
 
 
-# def extract_rules_from_docs(docs_dir: Path, settings: Any) -> list[str]:
-#     all_compiled_rules: list[str] = []
-#     doc_files = sorted(docs_dir.glob("**/*.rst"))
-
-
-#     for doc_path in doc_files:
-#         text = doc_path.read_text(encoding="utf-8")
-#         try:
-#             batch = invoke_extractor(settings.extractor, text, f"doc:{doc_path.name}")
-#             # Now batch.rules contains PrologRule objects directly
-#             for rule in batch.rules:
-#                 compiled_clause = render_prolog([rule])
-#                 all_compiled_rules.append(compiled_clause.strip())
-#         except Exception as e:
-#             logger.error(f"Failed: {e}")
-#     return all_compiled_rules
-def extract_rules_from_docs(docs_dir: Path, settings: Any) -> list[str]:
-    """Extracts rules and groups them by predicate to avoid Prolog discontiguous warnings."""
-    # Use a dictionary to group rules by their head predicate name
-    grouped_rules = defaultdict(list)
-    doc_files = sorted(docs_dir.glob("**/*.rst"))
-
-    for doc_path in doc_files:
-        text = doc_path.read_text(encoding="utf-8")
-        try:
-            batch = invoke_extractor(settings.extractor, text, f"doc:{doc_path.name}")
-            for rule in batch.rules:
-                # Group by the head predicate name
-                head_name = rule.head.name
-                grouped_rules[head_name].append(rule)
-        except Exception as e:
-            logger.error(f"Failed: {e}")
-
-    # Now flatten the grouped rules into a list of compiled Prolog strings
-    all_compiled_rules: list[str] = []
-    for predicate_name in sorted(grouped_rules.keys()):
-        rules_for_pred = grouped_rules[predicate_name]
-        # Render all rules for this predicate together
-        compiled_clause = render_prolog(rules_for_pred)
-        all_compiled_rules.append(compiled_clause.strip())
-
-    return all_compiled_rules
-
-
 def fallback_metadata(source_path: str) -> DocumentMetadata:
-    """Provide fallback document metadata if generation fails."""
+    """Provide fallback document metadata if generation fails.
+
+    Args:
+        source_path (str): A path to file from which rules must be extracted.
+
+    Returns:
+        DocumentMetadata: A fallback rules metadata.
+    """
     return DocumentMetadata(
         description=f"Rules extracted from {source_path}.",
         domain="unspecified",

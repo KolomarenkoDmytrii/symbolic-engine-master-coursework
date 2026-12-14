@@ -209,9 +209,10 @@ class GraphExtractionRequest(BaseModel):
 
 
 class GraphExtractionResponse(BaseModel):
-    nodes: list[dict[str, Any]] = Field(default_factory=list)
-    relations: list[dict[str, Any]] = Field(default_factory=list)
-    atoms: list[str] = Field(default_factory=list)
+    # nodes: list[dict[str, Any]] = Field(default_factory=list)
+    # relations: list[dict[str, Any]] = Field(default_factory=list)
+    # atoms: list[str] = Field(default_factory=list)
+    processed: bool
 
 
 class RuleExtractionRequest(BaseModel):

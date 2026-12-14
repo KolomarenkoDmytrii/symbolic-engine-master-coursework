@@ -1,13 +1,15 @@
+"""Utils for building and compiling extracted Prolog rules into Prolog code."""
+
 from __future__ import annotations
+
+from typing import Sequence, Any
 
 import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
 
-# We now import the robust models
-from .models import PrologRule, PrologPredicate, PrologRuleAlternative, PrologTerm
+from .models import PrologRule, PrologPredicate
 
 # Map extracted operators to Prolog symbols
 # Note: 'eq' in our schema maps to '==' (arithmetic equality) or '=' (unification)
@@ -23,32 +25,31 @@ OPERATOR_MAP = {
 
 
 def render_predicate(pred: PrologPredicate) -> str:
-    """Pure rendering of the new PrologPredicate model."""
+    """Pure rendering of the new PrologPredicate model.
+    
+    Args:
+        pred (PrologPredicate): A `PrologPredicate` object that contains a Prolog predicate.
+    """
     args_str = ", ".join(arg.value for arg in pred.args)
     return f"{pred.name}({args_str})"
 
 
-# def render_prolog(rules: List[PrologRule]) -> str:
-#     """Renders a list of PrologRule objects."""
-#     clauses = []
-#     for rule in rules:
-#         head_str = render_predicate(rule.head)
-
-#         # Render alternatives joined by ';' (OR)
-#         alt_strings = []
-#         for alt in rule.alternatives:
-#             # Join predicates in an alternative by ',' (AND)
-#             conj_str = " , ".join(render_predicate(p) for p in alt.predicates)
-#             alt_strings.append(conj_str)
-
-#         clause = f"{head_str} :- {' ; '.join(alt_strings)}." if alt_strings else f"{head_str}."
-#         clauses.append(clause)
-
-#     return "\n".join(clauses)
-
-
 def render_prolog(rules: Sequence[PrologRule]) -> str:
-    """Render each body alternative as a separate Prolog clause."""
+    """
+    Render a sequence of PrologRule objects into a string of Prolog clauses.
+
+    Each rule is processed as follows:
+    - If the rule has no alternatives, it is rendered as a Prolog fact.
+    - If the rule has alternatives, each alternative is rendered as a separate 
+      Prolog clause (Head :- Body), effectively implementing a logical OR.
+    - Body predicates within an alternative are joined by commas (logical AND).
+
+    Args:
+        rules (Sequence[PrologRule]): A sequence of rules to be rendered.
+
+    Returns:
+        str: A newline-separated string containing the resulting Prolog clauses.
+    """
     clauses: list[str] = []
 
     for rule in rules:
@@ -75,7 +76,12 @@ def render_prolog(rules: Sequence[PrologRule]) -> str:
 
 
 def atomic_write_text(path: Path, content: str) -> None:
-    """Write text content atomically via a temporary file and atomic replacement."""
+    """Write text content atomically via a temporary file and atomic replacement.
+    
+    Args:
+        path (Path): A path of the file to write.
+        content (str): A text that must be written.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
 
     temporary_path: Path | None = None
@@ -99,40 +105,11 @@ def atomic_write_text(path: Path, content: str) -> None:
 
 
 def atomic_write_json(path: Path, data: Any) -> None:
-    """Serialize data to JSON and write atomically."""
+    """Serialize data to JSON and write atomically.
+    
+    Args:
+        path (Path): A path of the file to write.
+        data (Any): A seriazable by `json.dumps` object.
+    """
     content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     atomic_write_text(path, content)
-
-
-# Note: RuleCompiler (for RuleIR) is kept as a utility but is not the
-# primary path for the new extraction pipeline.
-class RuleCompiler:
-    # Map IR operators to Prolog syntax
-    # OPERATOR_MAP = {
-    #     "gt": ">",
-    #     "gte": ">=",
-    #     "lt": "<",
-    #     "lte": "<=",
-    #     "eq": "===",  # Prolog strict equality
-    #     "neq": "\=\=",
-    # }
-
-    @staticmethod
-    def compile_to_prolog(ir: RuleIR) -> str:
-        """Converts IR to a strict Prolog string."""
-        body_parts = []
-
-        for cond in ir.body:
-            if cond.comparison:
-                op = OPERATOR_MAP[cond.comparison.operator]
-                lhs = cond.comparison.left_hand_side
-                rhs = cond.comparison.right_hand_side
-                # Format: (lhs > rhs)
-                body_parts.append(f"({lhs} {op} {rhs})")
-            else:
-                # Simple fact/predicate
-                args_str = ", ".join(cond.arguments)
-                body_parts.append(f"{cond.predicate}({args_str})")
-
-        body_str = ", ".join(body_parts)
-        return f"{ir.rule_name} :- {body_str}."
