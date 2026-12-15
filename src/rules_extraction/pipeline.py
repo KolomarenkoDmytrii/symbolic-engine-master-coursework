@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 class _ChunkExtractionResult(NamedTuple):
     """Extracted by LLM chain rules."""
+
     rules: list[PrologRule]
     summaries: list[str]
     errors: list[dict[str, Any]]
@@ -47,14 +48,14 @@ def _extract_chunks(
     """Extract rules and summaries, recording failures per chunk.
 
     Args:
-        source (Path): A path to a source document. It is used 
+        source (Path): A path to a source document. It is used
             to indicate from where rules are extracting.
         chunks (list[str]): A list of chunks from a document to be processed.
         extractor (langchain_core.runnables.Runnable[ExtractionInput, RuleBatch]):
             LangChain LLM chain that extracts rules from a chunk.
-    
+
     Returns:
-        _ChunkExtractionResult: 
+        _ChunkExtractionResult:
     """
     all_rules: list[PrologRule] = []
     summaries: list[str] = []
@@ -76,12 +77,14 @@ def _extract_chunks(
             chunk_errors.append({"chunk": index, "error": error_text})
             continue
 
-    return all_rules, summaries, chunk_errors
+    return _ChunkExtractionResult(
+        rules=all_rules, summaries=summaries, errors=chunk_errors
+    )
 
 
 def _deduplicate_rules(all_rules: list[PrologRule]) -> list[PrologRule]:
     """Deduplicate rules by their full rendered Prolog clause.
-    
+
     Args:
         all_rules (list[PrologRule]): All extracted Prolog rules with possible duplicates.
 
@@ -103,9 +106,9 @@ def _generate_metadata(
     relative_path: str,
     summaries: list[str],
     metadata_chain: Runnable[MetadataInput, DocumentMetadata],
-) -> OutputT:
+) -> DocumentMetadata:
     """Generate metadata, falling back if the metadata chain fails.
-    
+
     Args:
         relative_path(str): A path to a source document.
         summaries (list[str]): A set of summaries what are used for rules search.
@@ -113,7 +116,7 @@ def _generate_metadata(
             A LLM chain that extracts rules metadata.
 
     Returns:
-         OutputT: Result of `metadata_chain` execution.
+         DocumentMetadata: Result of `metadata_chain` execution.
     """
     summary_text = "\n".join(f"- {summary}" for summary in summaries)
     if not summary_text:
@@ -123,10 +126,7 @@ def _generate_metadata(
         return timed_invoke(
             f"{relative_path} metadata",
             metadata_chain,
-            {
-                "source_path": relative_path,
-                "summaries": summary_text,
-            },
+            MetadataInput(source_path=relative_path, summaries=summary_text),
         )
     except Exception as exc:  # pylint: disable=broad-exception-caught
         print(
@@ -138,7 +138,7 @@ def _generate_metadata(
 
 def _write_provenance(data: ProvenanceData) -> ProvenanceResult:
     """Calculate status and write the provenance JSON file.
-    
+
     Args:
         data (ProvenanceData): Metadata of extracted rules.
 
@@ -186,11 +186,11 @@ def process_file(
     config: RulesPipelineConfig,
 ) -> FileProcessResult:
     """Process an RST document, extract rules and summaries, and compile artifacts.
-    
+
     Args:
         source (Path): A path to a source document.
         config (RulesPipelineConfig): Rules extraction settings.
-    
+
     Returns:
         FileProcessResult: A dictionary with metadata of extracted rules artifact.
     """
@@ -207,9 +207,7 @@ def process_file(
     )
 
     rules = _deduplicate_rules(all_rules)
-    metadata = _generate_metadata(
-        relative_path, summaries, config.metadata_chain
-    )
+    metadata = _generate_metadata(relative_path, summaries, config.metadata_chain)
 
     output_path = (
         config.output_root / source.relative_to(config.input_root)

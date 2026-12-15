@@ -239,23 +239,6 @@ class DocumentMetadata(BaseModel):
     description: str
     domain: str
 
-
-# class RuleIR(BaseModel):
-#     """An Internal Representation of a rule, used for simplified processing.
-
-#     Attributes:
-#         rule_name (str): A unique identifier for the rule.
-#         head (str): The string representation of the head.
-#         body (List[Any]): The list of body components.
-#         raw_source_text (str): The original text from which the rule was derived.
-#     """
-
-#     rule_name: str
-#     head: str
-#     body: List[Any]
-#     raw_source_text: str
-
-
 class ExtractionInput(TypedDict):
     """Inputs for extracting logical rules from source text.
 
@@ -369,5 +352,5 @@ class FileProcessResult(TypedDict):
     generated_at: str
 
 
-InputT = TypeVar("InputT")
-OutputT = TypeVar("OutputT")
+InputT = TypeVar("InputT", ExtractionInput, MetadataInput)
+OutputT = TypeVar("OutputT", bound=BaseModel)

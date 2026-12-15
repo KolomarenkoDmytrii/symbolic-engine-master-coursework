@@ -12,6 +12,7 @@ from pathlib import Path
 import json
 
 import retrico
+from retrico.core.dag import DAGExecutor
 
 from ..config import ExtractionSettings
 from ..docs.text_extraction import exctract_text, find_rst_files
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 def _build_grah_extractor(
     settings: ExtractionSettings, json_path: Optional[Path] = None
-) -> retrico.core.dag.DAGExecutor:
+) -> DAGExecutor:
     """
     Build a RetriCo pipeline that writes extracted graph data to a graph database and JSON.
 

@@ -17,7 +17,7 @@ from langchain_core.messages import SystemMessage
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from openai import APIError, LengthFinishReasonError
-from pydantic import ValidationError, SecretStr
+from pydantic import ValidationError, SecretStr, BaseModel
 
 from ..config import extraction_settings
 
@@ -137,7 +137,7 @@ def timed_invoke(
         inputs (InputT): Inputs to the LangChain LLM chain prompts.
 
     Returns
-        OutputT: An result of `chain` execution.
+        pydantic.BaseModel: An result of `chain` execution.
     """
     start = perf_counter()
     print(f"Starting {label}", flush=True)
@@ -148,7 +148,7 @@ def timed_invoke(
         print(f"{label} took {perf_counter() - start:.1f}s", flush=True)
 
 
-def format_validation_error(exception: ValidationError) -> str:
+def format_validation_error(exception: ValidationError | ValueError) -> str:
     """Format Pydantic ValidationError cleanly.
 
     Args:
@@ -242,7 +242,7 @@ def validate_rule_vocabulary(batch: RuleBatch) -> None:
 
 
 def invoke_extractor(
-    extractor: Runnable[InputT, OutputT],
+    extractor: Runnable[ExtractionInput, RuleBatch],
     source_text: str,
     label: str,
     repair_attempts: int = 3,
@@ -250,7 +250,7 @@ def invoke_extractor(
     """Retry schema or validation failures with feedback.
 
     Args:
-        extractor (Runnable[InputT, OutputT]): An LangChain LLM chain that extracts rules.
+        extractor (Runnable[ExtractionInput, RuleBatch]): An LangChain LLM chain that extracts rules.
         source_text (str): A text from which rules are extracted.
         label (str): A label / name for this rules extraction task.
         repair_attempts (int): How many times LLM chain can be reinvoked to fix validation errors.
@@ -265,10 +265,9 @@ def invoke_extractor(
             result = timed_invoke(
                 f"{label} (attempt {attempt + 1})",
                 extractor,
-                {
-                    "source_text": source_text,
-                    "repair_feedback": repair_feedback,
-                },
+                ExtractionInput(
+                    source_text=source_text, repair_feedback=repair_feedback
+                ),
             )
             if not isinstance(result, RuleBatch):
                 raise TypeError(f"Expected RuleBatch, got {type(result).__name__}.")
