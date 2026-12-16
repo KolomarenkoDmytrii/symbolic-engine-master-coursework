@@ -21,7 +21,7 @@ from .services import (
     RuleService,
 )
 
-from ..config import api_settings, extraction_settings
+from ..config import api_settings, extraction_settings, GraphSearchSettings
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +38,7 @@ INDEX_PATH = (
 class Services:
     graph: GraphService
     rules: RuleService
-    facts: FactService
-    planning: PlanningService
     prolog: PrologService
-    answer: AnswerService
-    pipeline: PipelineService
-    chat: ChatService
 
     # Retain these so application shutdown can close infrastructure resources
     # when their implementations provide close() or aclose().
@@ -55,7 +50,7 @@ def create_services() -> Services:
     llm = api_settings.create_llm()
     graph_repository = api_settings.create_graph_repository()
 
-    graph = GraphService(graph_repository, extraction_settings)
+    graph = GraphService(graph_repository.config, extraction_settings, GraphSearchSettings())
 
     rules = RuleService(
         rules_dir=api_settings.rulers_directory,
@@ -65,9 +60,7 @@ def create_services() -> Services:
 
     facts = FactService(llm)
     planning = PlanningService(llm)
-    # prolog = PrologService(timeout_seconds=20)
     prolog = get_prolog_service()
-    answer = AnswerService(llm)
 
     pipeline = PipelineService(
         graph_service=graph,
@@ -75,22 +68,10 @@ def create_services() -> Services:
         fact_service=facts,
     )
 
-    chat = ChatService(
-        pipeline_service=pipeline,
-        planning_service=planning,
-        prolog_service=prolog,
-        answer_service=answer,
-    )
-
     return Services(
         graph=graph,
         rules=rules,
-        facts=facts,
-        planning=planning,
         prolog=prolog,
-        answer=answer,
-        pipeline=pipeline,
-        chat=chat,
         llm=llm,
         graph_repository=graph_repository,
     )
@@ -137,10 +118,6 @@ def _get_services(request: Request) -> Services:
     return services
 
 
-def get_chat_service(request: Request) -> ChatService:
-    return _get_services(request).chat
-
-
 def get_graph_service(request: Request) -> GraphService:
     return _get_services(request).graph
 
@@ -149,39 +126,6 @@ def get_rule_service(request: Request) -> RuleService:
     return _get_services(request).rules
 
 
-# def _load_rule_index() -> dict[str, str]:
-#     """
-#     Reads the index.json and creates a mapping from
-#     rule_set_id (slug) to absolute prolog_path.
-#     """
-#     mapping = {}
-#     if not INDEX_PATH.exists():
-#         logger.error(f"Rule index not found at {INDEX_PATH}")
-#         return mapping
-
-#     try:
-#         with open(INDEX_PATH, "r") as f:
-#             data = json.load(f)
-#             for entry in data:
-#                 # The rule_set_id is the filename without extension
-#                 # (e.g., 'deadreckoning-failsafe' from 'deadreckoning-failsafe.pl')
-#                 # We extract it from the prolog_path to be precise.
-#                 full_path = entry.get("prolog_path")
-#                 if full_path:
-#                     p = Path(full_path)
-#                     rule_id = p.stem  # e.g., 'deadreckoning-failsafe'
-#                     mapping[rule_id] = str(p)
-
-#                     # ADDED: Also map the .rst version to support clients
-#                     # that use the original source extension in their requests.
-#                     mapping[f"{rule_id}.rst"] = str(p)
-
-#         logger.info(f"Loaded {len(mapping)} rule sets from index.")
-#     except Exception as e:
-#         logger.error(f"Failed to load rule index: {e}")
-
-
-#     return mapping
 def _load_rule_index() -> dict[str, str]:
     """
     Reads the index.json and creates a mapping from
@@ -208,6 +152,7 @@ def _load_rule_index() -> dict[str, str]:
         logger.error(f"Failed to load rule index: {e}")
 
     return mapping
+
 
 def _load_provenance_index(index_path: Path) -> dict[str, str]:
     if not index_path.exists():

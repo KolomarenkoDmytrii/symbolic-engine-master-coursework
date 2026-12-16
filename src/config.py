@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import retrico
+from retrico.store.graph.base import BaseGraphStore
 from docutils import nodes
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
@@ -66,7 +67,7 @@ class ExtractionSettings:
     builder_name: str
     entity_labels: Sequence[str]
     relation_labels: Sequence[str]
-    graph_store: retrico.BaseStoreConfig # retrico.FalkorDBLiteConfig
+    graph_store: retrico.BaseStoreConfig  # retrico.FalkorDBLiteConfig
     limits: BatchLimits = BatchLimits()
     chunk_method: str = "paragraph"
 
@@ -92,39 +93,6 @@ extraction_settings = ExtractionSettings(
     relation_labels=_labels["relation_labels"],
     graph_store=retrico.FalkorDBLiteConfig(),
 )
-
-
-# def load_labels() -> Labels:
-#     if not _labels:
-#         load_dotenv()
-#         with open(
-#             Path(os.environ["CONFIG_DIR"]) / "labels.json", encoding="utf-8"
-#         ) as labels_file:
-#             _labels = json.load(labels_file)
-#             return _labels
-#     else:
-#         return _labels
-
-
-# def load_settings() -> ExtractionSettings:
-#     """Read environment variables and build the settings object.
-
-#     Called once by the entry point, so importing this module has no side effects.
-#     """
-#     load_dotenv()
-#     labels = load_labels()
-
-#     return ExtractionSettings(
-#         model=ModelSettings(
-#             base_url=DEFAULT_BASE_URL,
-#             api_key=os.environ["HF_TOKEN"],
-#             model=DEFAULT_MODEL,
-#         ),
-#         builder_name=os.environ["RETRICO_BUILDER_NAME"],
-#         entity_labels=labels["entity_labels"],
-#         relation_labels=labels["relation_labels"],
-#         graph_store=retrico.FalkorDBLiteConfig(),
-#     )
 
 
 def _load_factory(spec: str) -> Callable[[], Any]:
@@ -162,31 +130,18 @@ class APISettings:
     def create_llm(self) -> ChatOpenAI:
         api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
-            raise RuntimeError(
-                "Set OPENAI_API_KEY to configure the API model."
-            )
+            raise RuntimeError("Set OPENAI_API_KEY to configure the API model.")
 
-        kwargs: dict[str, Any] = {
-            "api_key": api_key,
-            "model": self.model_name,
-            "temperature": self.temperature,
-        }
-        if self.base_url:
-            kwargs["base_url"] = self.base_url
+        return ChatOpenAI(
+            base_url=self.base_url,
+            api_key=api_key,
+            model=self.model_name,
+            temperature=self.temperature,
+        )
 
-        return ChatOpenAI(**kwargs)
-
-    def create_graph_repository(self) -> Any:
-        # spec = os.getenv("GRAPH_REPOSITORY_FACTORY")
-        # if not spec:
-        #     raise RuntimeError(
-        #         "Set GRAPH_REPOSITORY_FACTORY to "
-        #         "'package.module:factory' for the graph repository."
-        #     )
-
-        # factory = _load_factory(spec)
-        # return factory()
-        return FalkorDBGraphRepository(extraction_settings.graph_store)
+    def create_graph_repository(self) -> BaseGraphStore:
+        # return FalkorDBGraphRepository(extraction_settings.graph_store)
+        return retrico.create_graph_repository(extraction_settings.graph_store)
 
 
 api_settings = APISettings(
@@ -195,3 +150,19 @@ api_settings = APISettings(
     model_name=os.getenv("OPENAI_MODEL", DEFAULT_MODEL),
     base_url=os.getenv("OPENAI_API_BASE_URL", DEFAULT_BASE_URL),
 )
+
+
+class GraphSearchSettings:
+    """Settings for RetriCo graph search."""
+
+    ENTITY_VECTOR_INDEX = "entity_embeddings"
+    COMMUNITY_VECTOR_INDEX = "community_embeddings"
+
+    ENTITY_TOP_K = 10
+    COMMUNITY_TOP_K = 5
+    FUSION_TOP_K = 20
+    ENTITY_MAX_HOPS = 2
+    COMMUNITY_MAX_HOPS = 2
+
+    EMBEDDING_METHOD = "sentence_transformer"
+    EMBEDDING_MODEL = "all-MiniLM-L6-v2"

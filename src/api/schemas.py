@@ -4,21 +4,6 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 
-# class Goal(BaseModel):
-#     """Represents a structured Prolog goal: predicate(arg1, arg2)."""
-
-#     predicate: str = Field(
-#         ..., description="The name of the Prolog predicate (lowercase)."
-#     )
-#     arguments: list[str | int | float] = Field(
-#         default_factory=list, description="List of arguments."
-#     )
-
-#     def to_prolog_string(self) -> str:
-#         """Converts the goal object into a valid Prolog string."""
-#         args_str = ", ".join(map(str, self.arguments))
-#         return f"{self.predicate}({args_str})"
-
 
 class Goal(BaseModel):
     """Represents a structured Prolog goal mirroring a Graph Triple: predicate(subject, object)."""

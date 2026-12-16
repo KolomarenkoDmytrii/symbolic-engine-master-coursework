@@ -26,15 +26,6 @@ router = APIRouter(
 )
 
 
-# def _resolve_docs_dir() -> Path:
-#     """Resolve DOCS_DIR from src.config with a safe fallback to ./docs."""
-#     configured_dir = getattr(app_config, "DOCS_DIR", None)
-#     if configured_dir is None:
-#         rst_settings = getattr(app_config, "rst_settings", None)
-#         configured_dir = getattr(rst_settings, "docs_dir", Path("./docs"))
-#     return Path(configured_dir)
-
-
 async def _call_maybe_async(func: Any, *args: Any, **kwargs: Any) -> Any:
     """Invoke a callable that may return either a synchronous value or an awaitable."""
     result = func(*args, **kwargs)
@@ -73,18 +64,22 @@ async def query_graph_endpoint(
     request: GraphSearchRequest,
     service: GraphService = Depends(get_graph_service),
 ) -> GraphResponse:
+    """Searches the knowledge graph and returns matching facts.
+
+    Args:
+        request (GraphSearchRequest): Search request containing the natural-language query.
+        service (GraphService): Graph service injected by FastAPI.
+
+    Returns:
+        Serialized graph facts.
+
+    Raises:
+        HTTPException: With status 422 for a `ValueError`, or 500 for another
+            unexpected error.
+    """
     try:
-        # 1. Perform the search
-        # raw_result = await service.search(request.query)
         result = await service.search(request.query)
-
-        # 2. Standardize the output to match GraphResponse schema
-        # This is crucial to avoid the 500 error caused by FastAPI validation
-        # standardized_result = service.serialize(raw_result)
-
-        # return standardized_result
         return result
-
     except ValueError as exc:
         # This handles logic errors (e.g. malformed query) as 400/422
         raise HTTPException(status_code=422, detail=str(exc))
