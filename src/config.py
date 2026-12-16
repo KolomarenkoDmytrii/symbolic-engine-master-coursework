@@ -115,7 +115,7 @@ class APISettings:
     rules_dir: Path
     index_json: Path
     model_name: str
-    base_url: str | None = None
+    base_url: str
     temperature: float = 0.0
 
     @property

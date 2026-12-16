@@ -1,378 +1,162 @@
+"""Service for managing Prolog rules, indexing, and rule selection.
+
+This service coordinates the repository, searcher, and signature manager
+to provide high-level rule operations.
+"""
+
 from __future__ import annotations
 
 import json
-import re
 import logging
-from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Optional
 
-from langchain_community.retrievers import BM25Retriever
-from langchain_core.documents import Document
+from .rules.repository import RuleRepository
+from .rules.search import RuleSearcher
+from .rules.signatures import SignatureManager, RuleSignature, signature_from_rule
 
 from ...data_models import RuleArtifact
 from ...rules_extraction.pipeline import process_file
 from ...rules_extraction.extraction import build_chains
 from ...rules_extraction.models import (
     PrologRule,
-    PrologPredicate,
     RulesPipelineConfig,
-)  # Added robust models
+    FileProcessResult,
+)
 from ...config import api_settings
 
 logger = logging.getLogger(__name__)
 
 
-def bm25_tokens(text: str) -> list[str]:
-    # Keep parameter names such as FS_THR_ENABLE intact.
-    return re.findall(r"[a-z0-9]+(?:_[a-z0-9]+)*", text.lower())
-
-
-def tokenize(text: str) -> set[str]:
-    """Tokenizes text for simple keyword-based ranking."""
-    ignored = {
-        "the",
-        "and",
-        "for",
-        "with",
-        "how",
-        "can",
-        "mode",
-        "copter",
-    }
-    return {
-        token
-        for token in re.findall(r"[a-z0-9]+", text.lower())
-        if len(token) > 2 and token not in ignored
-    }
-
-
 class RuleService:
+    """Orchestration service for Prolog rules.
+
+    Attributes:
+        rules_dir (Path): Directory where rule artifacts are stored.
+        repository (RuleRepository): Handles index loading and artifact building.
+        searcher (RuleSearcher): Handles BM25 search and ranking.
+        signatures (SignatureManager): Handles signature extraction and merging.
+        top_k (int): Number of top results to return during selection.
+    """
+
     def __init__(
         self,
         rules_dir: Path,
         index_path: Path,
         top_k: int = 3,
     ):
-        self.rules_dir = rules_dir.resolve()
-        self.index_path = index_path.resolve()
-        self.top_k = top_k
-        self._bm25_cache_key: tuple[Any, ...] | None = None
-        self._bm25_retriever: BM25Retriever | None = None
+        """Initializes the RuleService and its collaborators.
 
-    def _extract_rule_terms(self, record: dict[str, Any]) -> str:
+        Args:
+            rules_dir: Directory containing rule files.
+            index_path: Path to the rule index JSON.
+            top_k: Default number of rules to retrieve.
         """
-        Extracts technical terms (predicates and atoms) from the provenance
-        JSON to support technical keyword matching.
+        self.rules_dir = rules_dir.resolve()
+        self.top_k = top_k
+
+        # Component Delegation
+        self.repository = RuleRepository(
+            rules_dir=self.rules_dir, index_path=index_path.resolve()
+        )
+        self.searcher = RuleSearcher()
+        self.signatures = SignatureManager()
+
+    def _extract_rule_terms(self, record: FileProcessResult) -> str:
+        """Extracts technical terms from provenance for keyword matching.
+
+        Args:
+            record: The index record containing the provenance path.
+
+        Returns:
+            A space-separated string of predicates and atoms.
         """
-        provenance_path = self._resolve_path(
-            record.get("provenance_path"),
-            required=False,
+        provenance_path = self.repository.resolve_path(
+            record.get("provenance_path"), required=False
         )
         if provenance_path is None:
             return ""
 
         try:
             data = json.loads(provenance_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            terms: list[str] = []
+            for r_dict in data.get("rules", []):
+                rule = PrologRule(**r_dict)
+                # Use the shared predicate term logic
+                terms.extend(self._get_predicate_terms(rule.head))
+                for alt in rule.alternatives:
+                    for pred in alt.predicates:
+                        terms.extend(self._get_predicate_terms(pred))
+                if rule.evidence:
+                    terms.append(rule.evidence)
+            return " ".join(terms)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
             logger.warning(
-                "Could not read provenance for %s: %s",
-                record.get("source_path"),
-                exc,
+                "Could not extract terms for %s: %s", record.get("source_path"), exc
             )
             return ""
 
-        terms: list[str] = []
+    def _get_predicate_terms(self, predicate) -> list[str]:
+        """Helper to extract name and argument values from a predicate."""
+        return [predicate.name, *(str(arg.value) for arg in predicate.args)]
 
-        for rule_dict in data.get("rules", []):
-            try:
-                rule = PrologRule(**rule_dict)
-                head = rule.head
+    def _record_search_text(self, record: FileProcessResult) -> str:
+        """Constructs a rich searchable text block for a record.
 
-                # Add the predicate name and its arguments
-                terms.append(head.name)
-                terms.extend(str(arg.value) for arg in head.args)
+        Args:
+            record: The index record to process.
 
-                # Add terms from all alternative predicates
-                for alternative in rule.alternatives:
-                    for predicate in alternative.predicates:
-                        terms.append(predicate.name)
-                        terms.extend(str(arg.value) for arg in predicate.args)
-
-                if rule.evidence:
-                    terms.append(rule.evidence)
-
-            except Exception as exc:
-                logger.warning(
-                    "Skipping invalid provenance rule in %s: %s",
-                    record.get("source_path"),
-                    exc,
-                )
-
-        return " ".join(terms)
-
-    def _record_search_text(self, record: dict[str, Any]) -> str:
+        Returns:
+            A string containing metadata and technical terms.
         """
-        Constructs a rich searchable text block by combining descriptive
-        metadata and technical rule terms.
-        """
-        # 1. Collect all descriptive fields
         fields = [
             record.get("source_path", ""),
             record.get("domain", ""),
             record.get("description", ""),
-            record.get("intents", ""),
         ]
-
-        # 2. Join descriptive fields
         text = " ".join(str(value) for value in fields if value)
-
-        # 3. ALWAYS incorporate technical rule terms (predicates/atoms)
-        # This ensures that a "human language" query containing technical
-        # terms (like FS_THR_ENABLE) will match the rule even if the
-        # high-level description is generic.
         technical_terms = self._extract_rule_terms(record)
         if technical_terms:
             text += " " + technical_terms
-
         return text.strip()
-
-    def _rank_records(
-        self,
-        records: list[dict[str, Any]],
-        query: str,
-        top_k: int,
-    ) -> list[dict[str, Any]]:
-        if top_k <= 0:
-            return []
-
-        searchable_records = [
-            (record, self._record_search_text(record))
-            for record in records
-            if record.get("rule_count", 0) > 0
-        ]
-        searchable_records = [
-            (record, text) for record, text in searchable_records if text
-        ]
-
-        if not searchable_records or not bm25_tokens(query):
-            return []
-
-        cache_key = (
-            top_k,
-            tuple(
-                (str(record.get("source_path", "")), text)
-                for record, text in searchable_records
-            ),
-        )
-
-        if cache_key != self._bm25_cache_key:
-            documents = [
-                Document(
-                    page_content=text,
-                    metadata={"record_index": index},
-                )
-                for index, (_, text) in enumerate(searchable_records)
-            ]
-
-            self._bm25_retriever = BM25Retriever.from_documents(
-                documents,
-                k=min(top_k, len(documents)),
-                preprocess_func=bm25_tokens,
-            )
-            self._bm25_cache_key = cache_key
-
-        assert self._bm25_retriever is not None
-        hits = self._bm25_retriever.invoke(query)
-
-        query_terms = set(bm25_tokens(query))
-        ranked: list[dict[str, Any]] = []
-        seen: set[int] = set()
-
-        for hit in hits:
-            index = hit.metadata.get("record_index")
-            if not isinstance(index, int) or index in seen:
-                continue
-
-            # BM25 may return top-k documents even when they have no query-term
-            # overlap. Keep the previous behavior of excluding zero-match records.
-            if not query_terms.intersection(bm25_tokens(hit.page_content)):
-                continue
-
-            seen.add(index)
-            ranked.append(searchable_records[index][0])
-
-        return ranked
-
-    def _build_artifact(self, record: dict[str, Any]) -> RuleArtifact:
-        artifact_id = record.get("source_path")
-        if not isinstance(artifact_id, str) or not artifact_id:
-            raise ValueError("Rule record needs source_path.")
-
-        intents = record.get("intents", [])
-        if not isinstance(intents, list):
-            intents = []
-
-        prolog_path = self._resolve_path(record.get("prolog_path"))
-        provenance_path = self._resolve_path(record.get("provenance_path"))
-
-        if prolog_path is None or provenance_path is None:
-            raise ValueError(f"Missing required paths in record: {record}")
-
-        return RuleArtifact(
-            artifact_id=artifact_id,
-            prolog_path=prolog_path,
-            provenance_path=provenance_path,
-            domain=str(record.get("domain", "")),
-            intents=tuple(map(str, intents)),
-            source_path=artifact_id,
-        )
-
-    @staticmethod
-    def _merge_signature(
-        signature_map: dict[tuple[str, int], dict[str, Any]],
-        signature: dict[str, Any],
-    ) -> None:
-        """Merges signature into the map if it shares predicate and arity."""
-        key = (signature["predicate"], signature["arity"])
-        existing = signature_map.get(key)
-
-        if existing is None:
-            signature_map[key] = signature
-            return
-
-        for field in ("artifacts", "domains", "evidence"):
-            new_values = signature.get(field, [])
-            for val in new_values:
-                if val not in existing[field]:
-                    existing[field].append(val)
-
-    def _load_index(self) -> list[dict[str, Any]]:
-        """Safely loads the rule index."""
-        if not self.index_path.exists():
-            logger.error(f"Rule index missing at: {self.index_path}")
-            raise FileNotFoundError(f"Index not found: {self.index_path}")
-
-        try:
-            data = json.loads(self.index_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return (
-                    data.get("rules")
-                    or data.get("files")
-                    or data.get("artifacts")
-                    or []
-                )
-            return data if isinstance(data, list) else []
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse index JSON: {str(e)}")
-            raise ValueError(f"Invalid index format: {str(e)}")
-
-    def _resolve_path(self, value: str | None, required: bool = True) -> Path | None:
-        """Safely resolves paths relative to the rules directory."""
-        if not value:
-            if required:
-                raise ValueError("Missing required path.")
-            return None
-
-        candidate = (self.rules_dir / Path(value)).resolve()
-
-        if not candidate.is_file():
-            if required:
-                logger.warning(f"Required file not found: {candidate}")
-                raise FileNotFoundError(f"File not found: {candidate}")
-            return None
-        return candidate
-
-    def _extract_signatures(self, artifact: RuleArtifact) -> List[Dict[str, Any]]:
-        """Extracts signatures from the provenance file using the robust model structure."""
-        try:
-            if not artifact.provenance_path.exists():
-                logger.warning(f"Provenance file missing for {artifact.artifact_id}")
-                return []
-
-            provenance_data = json.loads(
-                artifact.provenance_path.read_text(encoding="utf-8")
-            )
-            signatures = []
-
-            for rule_dict in provenance_data.get("rules", []):
-                try:
-                    # We use the robust model to parse the rule from the JSON
-                    rule = PrologRule(**rule_dict)
-
-                    # We iterate through the alternatives and predicates
-                    # We must extract the arguments from the head to define the valid atoms.
-                    head = rule.head
-                    for alt in rule.alternatives:
-                        for pred in alt.predicates:
-                            # Calculate arity from the actual args list
-                            arity = len(pred.args)
-
-                            # signatures.append(
-                            #     {
-                            #         "predicate": pred.name,
-                            #         "args": [arg.value for arg in pred.args],
-                            #         "arity": arity,
-                            #         "artifacts": [artifact.artifact_id],
-                            #         "domains": (
-                            #             [artifact.domain] if artifact.domain else []
-                            #         ),
-                            #         "evidence": (
-                            #             [rule.evidence] if rule.evidence else []
-                            #         ),
-                            #     }
-                            # )
-                            signatures.append(
-                                {
-                                    "predicate": head.name,
-                                    "args": [arg.value for arg in head.args],
-                                    "arity": len(head.args),
-                                    "artifacts": [artifact.artifact_id],
-                                    "domains": (
-                                        [artifact.domain] if artifact.domain else []
-                                    ),
-                                    "evidence": (
-                                        [rule.evidence] if rule.evidence else []
-                                    ),
-                                }
-                            )
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to extract signature from rule in {artifact.artifact_id}: {e}"
-                    )
-                    continue
-            return signatures
-
-        except Exception as e:
-            logger.error(
-                f"Error extracting signatures for {artifact.artifact_id}: {str(e)}"
-            )
-            return []
 
     def select_rules(
         self, question: str
-    ) -> tuple[list[RuleArtifact], list[dict[str, Any]]]:
-        """Main entry point for rule selection via keyword search."""
-        records = self._load_index()
-        selected_records = self._rank_records(records, question, self.top_k)
-        print(f"RuleService.select_rules(): {question}")
+    ) -> tuple[list[RuleArtifact], list[RuleSignature]]:
+        """Main entry point for rule selection via keyword search.
+
+        Args:
+            question: The user query.
+
+        Returns:
+            A tuple containing selected artifacts and their merged signatures.
+
+        Raises:
+            LookupError: If no matching rules or signatures are found.
+        """
+        records = self.repository.load_index()
+        selected_records = self.searcher.rank_records(
+            records,
+            question,
+            self.top_k,
+            text_provider_callback=self._record_search_text,
+        )
 
         if not selected_records:
             raise LookupError("No matching rules found for the given query.")
 
         artifacts: list[RuleArtifact] = []
-        signature_map: dict[tuple[str, int], dict[str, Any]] = {}
+        signature_map: dict[tuple[str, int], RuleSignature] = {}
 
         for record in selected_records:
             try:
-                artifact = self._build_artifact(record)
+                artifact = self.repository.build_artifact(record)
                 artifacts.append(artifact)
-
-                for sig in self._extract_signatures(artifact):
-                    self._merge_signature(signature_map, sig)
+                for sig in self.signatures.extract_signatures(artifact):
+                    self.signatures.merge_signature(signature_map, sig)
             except (FileNotFoundError, ValueError) as e:
                 logger.error(
-                    f"Skipping broken rule record {record.get('source_path')}: {str(e)}"
+                    "Skipping broken rule record %s: %s", record.get("source_path"), e
                 )
                 continue
 
@@ -382,99 +166,108 @@ class RuleService:
 
         return artifacts, signatures
 
-    def list_rules(self) -> list[dict[str, Any]]:
-        return self._load_index()
+    def list_rules(self) -> list[FileProcessResult]:
+        """Returns all rules currently in the index."""
+        return self.repository.load_index()
 
     def get_rule(self, artifact_id: str) -> RuleArtifact:
-        records = self._load_index()
-        for record in records:
-            if record.get("source_path") == artifact_id:
-                return self._build_artifact(record)
-        raise LookupError(f"Rule artifact not found: {artifact_id}")
+        """Retrieves a specific rule artifact by ID."""
+        return self.repository.get_artifact_by_id(artifact_id)
 
     async def run_extraction_pipeline(
         self, docs_dir: Path
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Orchestrates the rule extraction process and updates the index.json."""
+    ) -> tuple[list[FileProcessResult], list[RuleSignature]]:
+        """Orchestrates rule extraction from RST files and updates index.json.
+
+        Args:
+            docs_dir: Directory containing the source RST files.
+
+        Returns:
+            A tuple containing the list of file process results and the merged signatures.
+        """
         extractor, metadata_chain = build_chains(
             api_settings.base_url, api_settings.model_name
         )
 
-        rst_files = list(docs_dir.rglob("*.rst"))
-        all_extracted_rules_metadata = []
-        signature_map: dict[tuple[str, int], dict[str, Any]] = {}
-        index_records = []
+        all_extracted_results: list[FileProcessResult] = []
+        signature_map: dict[tuple[str, int], RuleSignature] = {}
 
-        for source in rst_files:
-            try:
-                rules_pipeline_config = RulesPipelineConfig(
-                    input_root=docs_dir,
-                    output_root=self.rules_dir,
-                    extractor=extractor,
-                    metadata_chain=metadata_chain,
-                )
-                result = process_file(source, rules_pipeline_config)
-                all_extracted_rules_metadata.append(result)
+        # Create config once for the whole pipeline run
+        config = RulesPipelineConfig(
+            input_root=docs_dir,
+            output_root=self.rules_dir,
+            extractor=extractor,
+            metadata_chain=metadata_chain,
+        )
 
-                prov_path = Path(result["provenance_path"])
-                if prov_path.exists():
-                    prov_data = json.loads(prov_path.read_text(encoding="utf-8"))
-
-                    # Build Signatures using the robust model
-                    for rule_dict in prov_data.get("rules", []):
-                        try:
-                            rule = PrologRule(**rule_dict)
-                            head = rule.head
-                            sig = {
-                                "predicate": head.name,
-                                "args": [arg.value for arg in head.args],
-                                "arity": len(head.args),
-                                "artifacts": [result["source_path"]],
-                                "domains": [prov_data.get("domain", "unspecified")],
-                                "evidence": [rule.evidence] if rule.evidence else [],
-                            }
-                            self._merge_signature(signature_map, sig)
-                        except Exception as e:
-                            logger.warning(
-                                f"Skipping invalid rule in signature build: {e}"
-                            )
-
-                    # Build Index Record
-                    index_record = {
-                        "source_path": result["source_path"],
-                        "prolog_path": str(prov_path.with_suffix("")),
-                        "provenance_path": str(prov_path),
-                        "description": prov_data.get(
-                            "description", "No description available."
-                        ),
-                        "domain": prov_data.get("domain", "N/A"),
-                        "status": (
-                            "complete"
-                            if len(prov_data.get("rules", [])) > 0
-                            else "partial"
-                        ),
-                        "rule_count": len(prov_data.get("rules", [])),
-                        "source_sha256": "unknown",
-                        "chunk_errors": prov_data.get("chunk_errors", []),
-                        "generated_at": prov_data.get(
-                            "generated_at", datetime.now().isoformat()
-                        ),
-                    }
-                    index_records.append(index_record)
-
-            except Exception as e:
-                logger.error(f"Error processing {source}: {e}")
+        for source in docs_dir.rglob("*.rst"):
+            result = self._process_single_extraction_file(source, config)
+            if not result:
                 continue
 
-        if index_records:
-            index_file_path = self.rules_dir / "index.json"
-            try:
-                with open(index_file_path, "w", encoding="utf-8") as f:
-                    json.dump(index_records, f, indent=4)
-                logger.info(f"Successfully updated index at {index_file_path}")
-            except Exception as e:
-                logger.error(f"Failed to write index.json: {e}")
+            process_res, sigs = result
+            all_extracted_results.append(process_res)
+
+            for sig in sigs:
+                self.signatures.merge_signature(signature_map, sig)
+
+        if all_extracted_results:
+            self._write_index(all_extracted_results)
         else:
             logger.warning("No rules were extracted. index.json was not updated.")
 
-        return all_extracted_rules_metadata, list(signature_map.values())
+        return all_extracted_results, list(signature_map.values())
+
+    def _process_single_extraction_file(
+        self,
+        source: Path,
+        config: RulesPipelineConfig,
+    ) -> Optional[tuple[FileProcessResult, list[RuleSignature]]]:
+        """Handles the extraction and signature parsing for a single file.
+
+        Args:
+            source: Path to the .rst file.
+            config: The pipeline configuration.
+
+        Returns:
+            A tuple of (process_result, signatures) or None on failure.
+        """
+        try:
+            # 1. Run the existing pipeline from rules_extraction
+            process_res = process_file(source, config)
+
+            # 2. Read provenance JSON to extract signatures without rebuilding
+            #    the entire ProvenanceData model
+            prov_path = Path(process_res["provenance_path"])
+            if not prov_path.exists():
+                return None
+
+            raw_data = json.loads(prov_path.read_text(encoding="utf-8"))
+            domain = raw_data.get("metadata", {}).get("domain", "")
+
+            signatures: list[RuleSignature] = []
+            for r_dict in raw_data.get("rules", []):
+                try:
+                    rule = PrologRule(**r_dict)
+                    signatures.append(
+                        signature_from_rule(rule, process_res["source_path"], domain)
+                    )
+                except (TypeError, ValueError) as e:
+                    logger.warning(
+                        "Failed to extract signature from rule in %s: %s", source, e
+                    )
+
+            return process_res, signatures
+
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
+            logger.error("Error processing file %s: %s", source, e)
+            return None
+
+    def _write_index(self, records: list[FileProcessResult]) -> None:
+        """Writes the rule index to a JSON file."""
+        index_file_path = self.rules_dir / "index.json"
+        try:
+            index_file_path.write_text(json.dumps(records, indent=4), encoding="utf-8")
+            logger.info("Successfully updated index at %s", index_file_path)
+        except OSError as e:
+            logger.error("Failed to write index.json: %s", e)

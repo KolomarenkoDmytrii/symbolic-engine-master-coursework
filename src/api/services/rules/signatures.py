@@ -1,0 +1,116 @@
+"""Logic for extracting and merging Prolog rule signatures."""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import TypedDict
+
+from ....data_models import RuleArtifact
+from ....rules_extraction.models import PrologRule
+
+logger = logging.getLogger(__name__)
+
+
+class RuleSignature(TypedDict):
+    """Structured definition of a Prolog rule signature.
+
+    Attributes:
+        predicate: The name of the Prolog predicate.
+        args: The list of argument values.
+        arity: The number of arguments.
+        artifacts: List of artifact IDs contributing to this signature.
+        domains: List of domains associated with the rule.
+        evidence: List of evidence strings supporting the rule.
+    """
+
+    predicate: str
+    args: list[str]
+    arity: int
+    artifacts: list[str]
+    domains: list[str]
+    evidence: list[str]
+
+
+def signature_from_rule(
+    rule: PrologRule, artifact_id: str, domain: str
+) -> RuleSignature:
+    """Constructs a RuleSignature from a PrologRule object.
+
+    Args:
+        rule: The PrologRule instance.
+        artifact_id: The ID of the artifact this rule belongs to.
+        domain: The domain associated with the artifact.
+
+    Returns:
+        A RuleSignature dictionary.
+    """
+    head = rule.head
+    return {
+        "predicate": head.name,
+        "args": [arg.value for arg in head.args],
+        "arity": len(head.args),
+        "artifacts": [artifact_id],
+        "domains": [domain] if domain else [],
+        "evidence": [rule.evidence] if rule.evidence else [],
+    }
+
+
+class SignatureManager:
+    """Handles the extraction of signatures from artifacts and their aggregation."""
+
+    def extract_signatures(self, artifact: RuleArtifact) -> list[RuleSignature]:
+        """Extracts signatures from a RuleArtifact's provenance file.
+
+        Args:
+            artifact: The rule artifact containing the path to provenance.
+
+        Returns:
+            A list of extracted RuleSignatures.
+        """
+        try:
+            if not artifact.provenance_path.exists():
+                return []
+
+            raw_data = json.loads(artifact.provenance_path.read_text(encoding="utf-8"))
+            rules_data = raw_data.get("rules", [])
+
+            signatures: list[RuleSignature] = []
+            for r_dict in rules_data:
+                try:
+                    rule = PrologRule(**r_dict)
+                    signatures.append(
+                        signature_from_rule(rule, artifact.artifact_id, artifact.domain)
+                    )
+                except (TypeError, ValueError) as e:
+                    logger.warning(
+                        "Failed to extract signature from rule in %s: %s",
+                        artifact.artifact_id,
+                        e,
+                    )
+            return signatures
+
+        except (json.JSONDecodeError, OSError) as e:
+            logger.error("Error reading signatures for %s: %s", artifact.artifact_id, e)
+            return []
+
+    def merge_signature(
+        self,
+        signature_map: dict[tuple[str, int], RuleSignature],
+        signature: RuleSignature,
+    ) -> None:
+        """Merges a signature into the map, aggregating attributes and removing duplicates.
+
+        Args:
+            signature_map: Map of (predicate, arity) to RuleSignature.
+            signature: The signature to merge.
+        """
+        key = (signature["predicate"], signature["arity"])
+        if key not in signature_map:
+            signature_map[key] = signature
+            return
+
+        existing = signature_map[key]
+        for field in ("artifacts", "domains", "evidence"):
+            # Use dict.fromkeys to preserve insertion order while removing duplicates
+            existing[field] = list(dict.fromkeys(existing[field] + signature[field]))
