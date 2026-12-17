@@ -190,10 +190,12 @@ class RuleService:
         """Orchestrates rule extraction from RST files and updates index.json.
 
         Args:
-            docs_dir: Directory containing the source RST files.
+            docs_dir (Path): Directory containing the source RST files.
 
         Returns:
-            A tuple containing the list of file process results and the merged signatures.
+            tuple[list[FileProcessResult], list[RuleSignature]]:
+                A tuple containing the list of file process results and 
+                the merged signatures.
         """
         extractor, metadata_chain = build_chains(
             api_settings.base_url, api_settings.model_name

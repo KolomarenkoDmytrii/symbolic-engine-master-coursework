@@ -6,12 +6,13 @@ import re
 import logging
 
 from .prolog_utils import (
-    PrologArg,
     sanitize_atom,
     format_arg,
     calculate_arity,
     parse_prolog_clauses,
 )
+
+from ...schemas import FactEntry
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,8 @@ def _build_discontiguous_header(source: str) -> str:
 
 def build_program(
     source_text: str,
-    facts: dict[str, list[list[PrologArg]]],
+    # facts: dict[str, list[list[PrologArg]]],
+    facts: list[FactEntry],
     external_predicates: set[tuple[str, int]],
     diagnostic_rules: str,
 ) -> tuple[str, list[str]]:
@@ -49,7 +51,7 @@ def build_program(
 
     Args:
         source_text (str): The rule set source code.
-        facts (dict[str, list[list[PrologArg]]]): Map of predicates to lists of argument rows.
+        facts (list[FactEntry]): List of ground facts to be asserted.
         external_predicates (set[tuple[str, int]]): Signatures to be declared dynamic.
         diagnostic_rules (str): The Prolog code used for the diagnostic
             engine to identify missing facts.
@@ -62,17 +64,15 @@ def build_program(
     dynamic_indicators: set[str] = set()
 
     # Process ground facts provided for this reasoning request
-    for key, rows in facts.items():
-        pred = sanitize_atom(key)
-        for row in rows:
-            dynamic_indicators.add(f"{pred}/{len(row)}")
-            args = ", ".join(format_arg(arg) for arg in row)
-            fact_terms.append(f"{pred}({args})")
+    for entry in facts:
+        pred = sanitize_atom(entry.predicate)
+        row = entry.args
+        dynamic_indicators.add(f"{pred}/{len(row)}")
+        args = ", ".join(format_arg(arg) for arg in row)
+        fact_terms.append(f"{pred}({args})")
 
     # Mark all called-but-undefined predicates as dynamic to prevent existence errors
-    dynamic_indicators.update(
-        f"{name}/{arity}" for name, arity in external_predicates
-    )
+    dynamic_indicators.update(f"{name}/{arity}" for name, arity in external_predicates)
     dynamic_indicators.add("kg_external_predicate/2")
 
     # Build Header
@@ -88,12 +88,7 @@ def build_program(
 
     # Assemble final program
     program_text = (
-        header
-        + "\n"
-        + source_text
-        + "\n"
-        + external_declarations
-        + diagnostic_rules
+        header + "\n" + source_text + "\n" + external_declarations + diagnostic_rules
     )
 
     return program_text, fact_terms

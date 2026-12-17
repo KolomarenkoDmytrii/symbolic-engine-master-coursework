@@ -11,7 +11,6 @@ from .prolog.kg_mapper import KGMapper, collect_body_calls, collect_head_signatu
 from .prolog.prolog_builder import build_program
 from .prolog.prolog_engine import execute_prolog_query, DIAGNOSTIC_RULES
 from .prolog.prolog_utils import (
-    PrologArg,
     sanitize_atom,
     format_arg,
     calculate_arity,
@@ -40,7 +39,7 @@ def _prepare_goal(request: ReasoningRequest) -> tuple[str, tuple[str, int]]:
 
 
 def _handle_execution_result(result: dict[str, Any]) -> ProofResponse:
-    """Analyzes the Prolog engine's output to determine if the goal was proved 
+    """Analyzes the Prolog engine's output to determine if the goal was proved
     or identify missing facts.
 
     Args:
@@ -77,25 +76,6 @@ def _handle_execution_result(result: dict[str, Any]) -> ProofResponse:
         proved=False,
         missing_facts=[],
     )
-
-
-def _normalize_facts(facts: dict[str, Any]) -> dict[str, list[list[PrologArg]]]:
-    """Converts raw request facts into a standardized list-of-lists format for the program builder.
-
-    Args:
-        facts (dict[str, Any]): The raw facts from the reasoning request.
-
-    Returns:
-        dict[str, list[list[PrologArg]]]: Normalized facts mapping predicate names to
-            lists of argument lists.
-    """
-    formatted_facts: dict[str, list[list[PrologArg]]] = {}
-    for key, value in facts.items():
-        if isinstance(value, list) and value and isinstance(value[0], list):
-            formatted_facts[key] = value
-        else:
-            formatted_facts[key] = [value] if isinstance(value, list) else [[value]]
-    return formatted_facts
 
 
 class PrologService:
@@ -156,11 +136,9 @@ class PrologService:
                 request.rule_set_id, source_text, goal_signature
             )
 
-            formatted_facts = _normalize_facts(request.facts)
-
             program_text, fact_terms = build_program(
                 source_text=source_text,
-                facts=formatted_facts,
+                facts=request.facts,
                 external_predicates=kg_predicates,
                 diagnostic_rules=DIAGNOSTIC_RULES,
             )

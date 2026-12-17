@@ -1,24 +1,26 @@
+"""Endpoints for Knowledge Graph operations, including querying and extraction."""
+
 from __future__ import annotations
 
 import asyncio
 import inspect
-import traceback
+import logging
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
-# from .. import config as app_config
 from ..dependencies import get_graph_service
 from ..schemas import (
-    GraphExtractionRequest,
     GraphExtractionResponse,
     GraphResponse,
     GraphSearchRequest,
 )
 from ..services.graph_service import GraphService
-from ...config import DOCS_DIR, RstSettings, extraction_settings
+from ...config import DOCS_DIR, extraction_settings
 from ...facts_extraction.extraction import extract_facts
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/graph",
@@ -34,29 +36,18 @@ async def _call_maybe_async(func: Any, *args: Any, **kwargs: Any) -> Any:
     return result
 
 
-async def _run_graph_extraction(
-    service: GraphService,
-    docs_dir: Path,
-) -> None:
+async def _run_graph_extraction() -> None:
     """Trigger knowledge graph extraction from DOCS_DIR."""
-    rst_settings = RstSettings()
     output_dir = Path("./output")
 
-    # Запускаємо синхронну extract_facts у окремому потоці, щоб не блокувати FastAPI event loop
+    # Synchronous `extract_facts` is launched in a separate thread so as
+    # not to block the FastAPI event loop.
     await asyncio.to_thread(
         extract_facts,
-        docs_root=docs_dir,
+        docs_root=DOCS_DIR,
         settings=extraction_settings,
         output_dir=output_dir,
     )
-
-    # # Повертаємо список оброблених файлів (або шлях до результату) для GraphExtractionResponse
-    # parts_dir = output_dir / "parts"
-    # if parts_dir.exists():
-    #     return [
-    #         p.stem.replace("__", "/") + ".rst" for p in sorted(parts_dir.glob("*.json"))
-    #     ]
-    # return [str(merged_path)]
 
 
 @router.post("/query", response_model=GraphResponse)
@@ -82,59 +73,42 @@ async def query_graph_endpoint(
         return result
     except ValueError as exc:
         # This handles logic errors (e.g. malformed query) as 400/422
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        # This ensures we log the actual error before sending a generic 500
-        import traceback
-
-        print(f"CRITICAL ERROR in /graph/query: {traceback.format_exc()}")
         raise HTTPException(
             status_code=500, detail="An internal error occurred during graph query."
-        )
+        ) from exc
 
 
 @router.post("/extract", response_model=GraphExtractionResponse)
-async def extract_graph_endpoint(
-    service: GraphService = Depends(get_graph_service),
-) -> GraphExtractionResponse:
-    # docs_dir = _resolve_docs_dir()
-    docs_dir = DOCS_DIR
-    print(
-        f"[GRAPH_EXTRACTION] Starting knowledge graph extraction task from DOCS_DIR={docs_dir}.",
-        flush=True,
+async def extract_graph_endpoint() -> GraphExtractionResponse:
+    """
+    Triggers the process of extracting a knowledge graph from the documentation directory.
+
+    Returns:
+        GraphExtractionResponse indicating if the process was successful.
+    """
+    logger.info(
+        "Starting knowledge graph extraction task from DOCS_DIR='%s'.", DOCS_DIR
     )
 
     try:
-        await _run_graph_extraction(
-            service=service,
-            docs_dir=docs_dir,
-        )
-        # atoms = sorted(service.get_atoms(graph_data))
+        await _run_graph_extraction()
+        return GraphExtractionResponse(processed=True)
 
-        # return GraphExtractionResponse.model_validate(
-        #     {
-        #         "nodes": graph_data.get("nodes", []),
-        #         "relations": graph_data.get("relations", []),
-        #         "atoms": atoms,
-        #     }
-        # )
-        return {"processed": True}
-
+    # pylint: disable=duplicate-code
     except LookupError as exc:
-        traceback.print_exc()
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     except ValueError as exc:
-        traceback.print_exc()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     except HTTPException:
-        traceback.print_exc()
         raise
 
     except Exception as exc:
-        traceback.print_exc()
         raise HTTPException(
             status_code=500,
             detail="Knowledge graph extraction failed.",
         ) from exc
+    # pylint: enable=duplicate-code

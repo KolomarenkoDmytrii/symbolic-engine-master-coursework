@@ -1,3 +1,8 @@
+"""
+Dependency injection module for the API services.
+Provides singletons and lifecycle management for Graph, Rule, and Prolog services.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,16 +12,10 @@ import logging
 from pathlib import Path
 import json
 
-from fastapi import HTTPException, Request
-import retrico
+from fastapi import FastAPI, HTTPException, Request
 
 from .services import (
-    AnswerService,
-    ChatService,
-    FactService,
     GraphService,
-    PipelineService,
-    PlanningService,
     PrologService,
     RuleService,
 )
@@ -25,10 +24,6 @@ from ..config import api_settings, extraction_settings, GraphSearchSettings
 
 logger = logging.getLogger(__name__)
 
-# Global cache for the singleton and the rule index
-_prolog_service_instance: PrologService | None = None
-_rule_index_cache: Dict[str, str] = {}
-
 INDEX_PATH = (
     Path(__file__).resolve().parent.parent.parent / "data" / "rules" / "index.json"
 )
@@ -36,6 +31,11 @@ INDEX_PATH = (
 
 @dataclass
 class Services:
+    """
+    Container for application services.
+    Provides access to core business logic components.
+    """
+
     graph: GraphService
     rules: RuleService
     prolog: PrologService
@@ -47,10 +47,18 @@ class Services:
 
 
 def create_services() -> Services:
+    """Initializes all required services for the application.
+    Returns a Services container.
+
+    Returns:
+        Services: A set of initialized services and dependencies.
+    """
     llm = api_settings.create_llm()
     graph_repository = api_settings.create_graph_repository()
 
-    graph = GraphService(graph_repository.config, extraction_settings, GraphSearchSettings())
+    graph = GraphService(
+        extraction_settings.graph_store, extraction_settings, GraphSearchSettings()
+    )
 
     rules = RuleService(
         rules_dir=api_settings.rulers_directory,
@@ -58,15 +66,20 @@ def create_services() -> Services:
         top_k=3,
     )
 
-    facts = FactService(llm)
-    planning = PlanningService(llm)
-    prolog = get_prolog_service()
+    # Initialize PrologService here instead of using a global singleton
+    rule_index = _load_rule_index()
+    provenance_index = _load_provenance_index(INDEX_PATH)
 
-    pipeline = PipelineService(
-        graph_service=graph,
-        rule_service=rules,
-        fact_service=facts,
-    )
+    try:
+        prolog = PrologService(
+            rule_index=rule_index,
+            entity_labels=list(extraction_settings.entity_labels),
+            relation_labels=list(extraction_settings.relation_labels),
+            provenance_index=provenance_index,
+        )
+    except Exception as e:
+        logger.error("Critical: Failed to initialize Prolog Engine: %s", e)
+        raise RuntimeError(f"Prolog Engine Initialization Failed: {e}") from e
 
     return Services(
         graph=graph,
@@ -77,13 +90,21 @@ def create_services() -> Services:
     )
 
 
-def initialize_services(app: Any) -> None:
-    """Create one service graph per application process."""
+def initialize_services(app: FastAPI) -> None:
+    """Create one services set per application process.
+
+    Args:
+        app (FastAPI): Instance of FastAPI app.
+    """
     app.state.services = create_services()
 
 
-async def close_services(app: Any) -> None:
-    """Close infrastructure resources when they expose a close method."""
+async def close_services(app: FastAPI) -> None:
+    """Close infrastructure resources when they expose a close method.
+
+    Args:
+        app (FastAPI): Instance of FastAPI app.
+    """
     services: Services | None = getattr(app.state, "services", None)
     if services is None:
         return
@@ -109,6 +130,14 @@ async def close_services(app: Any) -> None:
 
 
 def _get_services(request: Request) -> Services:
+    """Internal helper to retrieve services from the request state.
+
+    Args:
+        request (Request): An HTTP FastAPI request.
+
+    Returns:
+        Services: A set of initialized services and dependencies.
+    """
     services = getattr(request.app.state, "services", None)
     if services is None:
         raise HTTPException(
@@ -119,42 +148,79 @@ def _get_services(request: Request) -> Services:
 
 
 def get_graph_service(request: Request) -> GraphService:
+    """FastAPI dependency provider for the GraphService.
+
+    Args:
+        request (Request): An HTTP FastAPI request.
+
+    Returns:
+        GraphService: The graph search service.
+    """
     return _get_services(request).graph
 
 
 def get_rule_service(request: Request) -> RuleService:
+    """FastAPI dependency provider for the RuleService.
+
+    Args:
+        request (Request): An HTTP FastAPI request.
+
+    Returns:
+        RuleService: The rules search and retrieval service.
+    """
     return _get_services(request).rules
+
+
+def get_prolog_service(request: Request) -> PrologService:
+    """FastAPI dependency provider for the PrologService.
+
+    Args:
+        request (Request): An HTTP FastAPI request.
+
+    Returns:
+        PrologService: The reasoning and Prolog execution service.
+    """
+    return _get_services(request).prolog
 
 
 def _load_rule_index() -> dict[str, str]:
     """
     Reads the index.json and creates a mapping from
     rule_set_id (stem) to absolute prolog_path.
+
+    Returns:
+        dict[str, str]: A mapping from rules set id to filepath to this set.
     """
-    mapping = {}
+    mapping: dict[str, str] = {}
     if not INDEX_PATH.exists():
-        logger.error(f"Rule index not found at {INDEX_PATH}")
+        logger.error("Rule index not found at %s", INDEX_PATH)
         return mapping
 
     try:
-        with open(INDEX_PATH, "r") as f:
+        with open(INDEX_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
             for entry in data:
                 full_path = entry.get("prolog_path")
                 if full_path:
                     p = Path(full_path)
                     # Only store the stem (e.g., 'radio-failsafe')
-                    # This creates a clean, single source of truth for IDs
                     mapping[p.stem] = str(p)
 
-        logger.info(f"Loaded {len(mapping)} rule sets from index.")
-    except Exception as e:
-        logger.error(f"Failed to load rule index: {e}")
+        logger.info("Loaded %d rule sets from index.", len(mapping))
+    except (json.JSONDecodeError, OSError) as e:
+        logger.error("Failed to load rule index: %s", e)
 
     return mapping
 
 
 def _load_provenance_index(index_path: Path) -> dict[str, str]:
+    """
+    Loads provenance mapping for rules.
+    Returns a dictionary mapping rule IDs to provenance file paths.
+
+    Returns:
+        dict[str, str]: A mapping from rules set id to provenance file paths.
+    """
     if not index_path.exists():
         logger.warning("Rule index not found at %s", index_path)
         return {}
@@ -177,34 +243,6 @@ def _load_provenance_index(index_path: Path) -> dict[str, str]:
             mapping[rule_id] = str(path.resolve())
 
         return mapping
-    except Exception:
+    except (json.JSONDecodeError, OSError):
         logger.exception("Failed to load provenance index")
         return {}
-
-
-def get_prolog_service() -> PrologService:
-    """
-    Dependency provider for the PrologService.
-    Uses a singleton pattern and pre-loads the rule index for fast lookups.
-    """
-    global _prolog_service_instance, _rule_index_cache
-
-    # 1. Load index if not already loaded
-    if not _rule_index_cache:
-        _rule_index_cache = _load_rule_index()
-
-    # 2. Initialize service singleton if not already initialized
-    if _prolog_service_instance is None:
-        try:
-            # We pass the index cache to the service so it can resolve paths
-            _prolog_service_instance = PrologService(
-                rule_index=_rule_index_cache,
-                entity_labels=extraction_settings.entity_labels,
-                relation_labels=extraction_settings.relation_labels,
-                provenance_index=_load_provenance_index(INDEX_PATH),
-            )
-        except Exception as e:
-            logger.error(f"Critical: Failed to initialize Prolog Engine: {e}")
-            raise RuntimeError(f"Prolog Engine Initialization Failed: {e}")
-
-    return _prolog_service_instance
