@@ -80,3 +80,24 @@ def calculate_arity(arguments: str) -> int:
             elif char == "," and depth == 0:
                 arity += 1
     return arity
+
+
+def parse_prolog_clauses(clean_text: str) -> list[tuple[str, str, str]]:
+    """
+    Parses a string of Prolog clauses and extracts the head name and arguments.
+
+    Args:
+        clean_text (str): A text of Prolog program with clauses.
+
+    Returns:
+        list[tuple[str, tuple[str], str]]: A list of tuples (name, arguments, clause).
+    """
+    results = []
+    for clause in re.findall(r"(?s)(.*?\.)(?=\s|$)", clean_text):
+        head = clause.split(":-", 1)[0].strip().rstrip(".").strip()
+        match = re.fullmatch(r"([a-z][A-Za-z0-9_]*)\s*(?:\((.*)\))?", head, re.DOTALL)
+        if match:
+            name = match.group(1)
+            args = match.group(2)
+            results.append((name, args, clause))
+    return results

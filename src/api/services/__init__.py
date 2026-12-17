@@ -1,20 +1,15 @@
+"""Business logic of the knowledge extraction pipelines and reasoning.
+
+GraphService: Searches a RetriCo knowledge graph and serializes results for the API.
+
+RuleService: Orchestration service for Prolog rules retrieval.
+
+PrologService: Orchestrates the execution of Prolog reasoning
+    by coordinating KG mapping and engine execution.
+"""
 
 from .graph_service import GraphService
 from .rule_service import RuleService
-from .fact_service import FactService
-from .planning_service import PlanningService
 from .prolog_service import PrologService
-from .answer_service import AnswerService
-from .pipeline_service import PipelineService
-from .chat_service import ChatService
 
-__all__ = [
-    "GraphService",
-    "RuleService",
-    "FactService",
-    "PlanningService",
-    "PrologService",
-    "AnswerService",
-    "PipelineService",
-    "ChatService",
-]
+__all__ = ["GraphService", "RuleService", "PrologService"]

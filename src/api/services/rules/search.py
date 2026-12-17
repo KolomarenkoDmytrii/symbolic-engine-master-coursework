@@ -38,7 +38,7 @@ class RuleSearcher:
             A combined cache of the key and the retriever instance.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initializes the RuleSearcher with an empty cache."""
         self._bm25_cache: Optional[tuple[BM25CacheKey, BM25Retriever]] = None
 

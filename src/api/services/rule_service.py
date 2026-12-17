@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 class RuleService:
-    """Orchestration service for Prolog rules.
+    """Orchestration service for Prolog rules retrieval.
 
     Attributes:
         rules_dir (Path): Directory where rule artifacts are stored.

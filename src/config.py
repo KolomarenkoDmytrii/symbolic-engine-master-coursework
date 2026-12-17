@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Sequence, TypedDict, Callable, Any
+from typing import Sequence, TypedDict, Callable, Any, cast
 
 import importlib
 
@@ -12,6 +12,7 @@ from retrico.store.graph.base import BaseGraphStore
 from docutils import nodes
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
 
 from .repositories.falkordb import FalkorDBGraphRepository
 
@@ -128,7 +129,7 @@ class APISettings:
         return self.index_json
 
     def create_llm(self) -> ChatOpenAI:
-        api_key = os.getenv("OPENAI_API_KEY")
+        api_key = cast(SecretStr, os.getenv("OPENAI_API_KEY"))
         if not api_key:
             raise RuntimeError("Set OPENAI_API_KEY to configure the API model.")
 
@@ -140,8 +141,7 @@ class APISettings:
         )
 
     def create_graph_repository(self) -> BaseGraphStore:
-        # return FalkorDBGraphRepository(extraction_settings.graph_store)
-        return retrico.create_graph_repository(extraction_settings.graph_store)
+        return retrico.create_graph_store(extraction_settings.graph_store)
 
 
 api_settings = APISettings(
