@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import logging
-from typing import Optional, Tuple, Callable
+from typing import Optional, Callable
 
 from langchain_community.retrievers import BM25Retriever
 from langchain_core.documents import Document
@@ -13,33 +13,34 @@ from ....rules_extraction.models import FileProcessResult
 
 logger = logging.getLogger(__name__)
 
-# Type alias for the BM25 cache key: (top_k, tuple of (source_path, content))
-BM25CacheKey = Tuple[int, Tuple[Tuple[str, str], ...]]
+
+BM25CacheKey = tuple[int, tuple[tuple[str, str], ...]]
+"""Type alias for the BM25 cache key: (top_k, tuple of (source_path, content))"""
 
 
 def bm25_tokens(text: str) -> list[str]:
     """Tokenizes text for BM25, preserving parameter names (e.g., FS_THR_ENABLE).
 
     Args:
-        text: The string to tokenize.
+        text (str): The string to tokenize.
 
     Returns:
-        A list of alphanumeric tokens.
+        list[str]: A list of alphanumeric tokens.
     """
     return re.findall(r"[a-z0-9]+(?:_[a-z0-9]+)*", text.lower())
 
-
+# pylint: disable=too-few-public-methods
 class RuleSearcher:
     """Handles BM25-based search and ranking of rule records.
 
     Attributes:
-        _bm25_cache (Optional[Tuple[BM25CacheKey, BM25Retriever]]):
+        _bm25_cache (Optional[tuple[BM25CacheKey, BM25Retriever]]):
             A combined cache of the key and the retriever instance.
     """
 
     def __init__(self):
         """Initializes the RuleSearcher with an empty cache."""
-        self._bm25_cache: Optional[Tuple[BM25CacheKey, BM25Retriever]] = None
+        self._bm25_cache: Optional[tuple[BM25CacheKey, BM25Retriever]] = None
 
     def rank_records(
         self,

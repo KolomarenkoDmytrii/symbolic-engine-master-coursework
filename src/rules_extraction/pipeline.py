@@ -26,7 +26,6 @@ from .models import (
     ProvenanceResult,
     FileProcessResult,
     PrologRule,
-    OutputT,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,7 +36,7 @@ class _ChunkExtractionResult(NamedTuple):
 
     rules: list[PrologRule]
     summaries: list[str]
-    errors: list[dict[str, Any]]
+    errors: list[dict[str, Exception]]
 
 
 def _extract_chunks(

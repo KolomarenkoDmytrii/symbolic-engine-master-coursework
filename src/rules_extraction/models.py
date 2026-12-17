@@ -8,7 +8,7 @@ structures used for provenance and pipeline configuration.
 
 from __future__ import annotations
 
-from typing import List, Optional, Any, TypedDict, TypeVar
+from typing import Optional, Any, TypedDict, TypeVar
 
 import re
 from dataclasses import dataclass
@@ -16,6 +16,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from langchain_core.runnables import Runnable
+
+from ..config import RstSettings
 
 # --- Constants ---
 ATOM_RE = re.compile(r"^[a-z][A-Za-z0-9_]*$")
@@ -69,11 +71,11 @@ class PrologPredicate(BaseModel):
 
     Attributes:
         name (str): The name of the predicate (must be a lowercase atom).
-        args (List[PrologTerm]): The arguments of the predicate.
+        args (list[PrologTerm]): The arguments of the predicate.
     """
 
     name: str
-    args: List[PrologTerm]
+    args: list[PrologTerm]
 
     @model_validator(mode="before")
     @classmethod
@@ -125,11 +127,11 @@ class PrologRuleAlternative(BaseModel):
     Within an alternative, predicates are treated as a logical AND.
 
     Attributes:
-        predicates (List[PrologPredicate]): The list of predicates in this alternative.
+        predicates (list[PrologPredicate]): The list of predicates in this alternative.
         description (Optional[str]): An optional description of this specific alternative.
     """
 
-    predicates: List[PrologPredicate] = Field(default_factory=list)
+    predicates: list[PrologPredicate] = Field(default_factory=list)
     description: Optional[str] = None
 
 
@@ -141,12 +143,12 @@ class PrologRule(BaseModel):
 
     Attributes:
         head (PrologPredicate): The head of the rule.
-        alternatives (List[PrologRuleAlternative]): The possible bodies for the rule.
+        alternatives (list[PrologRuleAlternative]): The possible bodies for the rule.
         evidence (str): The source text quotation supporting this rule.
     """
 
     head: PrologPredicate
-    alternatives: List[PrologRuleAlternative]
+    alternatives: list[PrologRuleAlternative]
     evidence: str
 
     @model_validator(mode="after")
@@ -213,12 +215,12 @@ class RuleBatch(BaseModel):
 
     Attributes:
         summary (str): A summary of the extracted rules for this batch.
-        rules (List[PrologRule]): The list of rules extracted from the text.
+        rules (list[PrologRule]): The list of rules extracted from the text.
     """
 
     model_config = ConfigDict(extra="forbid")
     summary: str
-    rules: List[PrologRule]
+    rules: list[PrologRule]
 
 
 class RuleProvenance(BaseModel):
@@ -238,6 +240,7 @@ class DocumentMetadata(BaseModel):
 
     description: str
     domain: str
+
 
 class ExtractionInput(TypedDict):
     """Inputs for extracting logical rules from source text.
@@ -274,14 +277,14 @@ class RulesPipelineConfig:
             The LangChain LLM chain used for rule extraction.
         metadata_chain (Runnable[MetadataInput, DocumentMetadata]):
             The LangChain LLM chain used for metadata generation.
-        rst_settings (Optional[Any]): Specific settings for RST text extraction.
+        rst_settings (Optional[RstSettings]): Specific settings for RST text extraction.
     """
 
     input_root: Path
     output_root: Path
     extractor: Runnable[ExtractionInput, RuleBatch]
     metadata_chain: Runnable[MetadataInput, DocumentMetadata]
-    rst_settings: Optional[Any] = None
+    rst_settings: Optional[RstSettings] = None
 
 
 @dataclass
@@ -295,7 +298,7 @@ class ProvenanceData:
         metadata (DocumentMetadata): Generated metadata for the document.
         rules (list[PrologRule]): The final list of deduplicated rules.
         summaries (list[str]): Summaries produced for each chunk.
-        chunk_errors (list[dict[str, Any]]): Records of failures during chunk processing.
+        chunk_errors (list[dict[str, Exception]]): Records of failures during chunk processing.
     """
 
     output_path: Path
@@ -304,7 +307,7 @@ class ProvenanceData:
     metadata: DocumentMetadata
     rules: list[PrologRule]
     summaries: list[str]
-    chunk_errors: list[dict[str, Any]]
+    chunk_errors: list[dict[str, Exception]]
 
 
 @dataclass(frozen=True)
@@ -336,7 +339,7 @@ class FileProcessResult(TypedDict):
         status (str): Processing status.
         rule_count (int): Number of rules extracted.
         source_sha256 (str): SHA256 hash of the source file.
-        chunk_errors (list[dict[str, Any]]): List of errors encountered per chunk.
+        chunk_errors (list[dict[str, Any]]): list of errors encountered per chunk.
         generated_at (str): ISO timestamp of generation.
     """
 

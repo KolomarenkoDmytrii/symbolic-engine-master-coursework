@@ -38,12 +38,12 @@ def signature_from_rule(
     """Constructs a RuleSignature from a PrologRule object.
 
     Args:
-        rule: The PrologRule instance.
-        artifact_id: The ID of the artifact this rule belongs to.
-        domain: The domain associated with the artifact.
+        rule (PrologRule): The PrologRule instance.
+        artifact_id (str): The ID of the artifact this rule belongs to.
+        domain (str): The domain associated with the artifact.
 
     Returns:
-        A RuleSignature dictionary.
+        RuleSignature: A description of the particular rule signature.
     """
     head = rule.head
     return {
@@ -63,10 +63,10 @@ class SignatureManager:
         """Extracts signatures from a RuleArtifact's provenance file.
 
         Args:
-            artifact: The rule artifact containing the path to provenance.
+            artifact (RuleArtifact): The rule artifact containing the path to provenance.
 
         Returns:
-            A list of extracted RuleSignatures.
+            list[RuleSignature]: A list of extracted rules signatures.
         """
         try:
             if not artifact.provenance_path.exists():
@@ -102,8 +102,9 @@ class SignatureManager:
         """Merges a signature into the map, aggregating attributes and removing duplicates.
 
         Args:
-            signature_map: Map of (predicate, arity) to RuleSignature.
-            signature: The signature to merge.
+            signature_map (dict[tuple[str, int], RuleSignature]): 
+                Map of (predicate, arity) to RuleSignature.
+            signature (RuleSignature): The signature to merge.
         """
         key = (signature["predicate"], signature["arity"])
         if key not in signature_map:

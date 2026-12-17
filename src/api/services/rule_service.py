@@ -22,6 +22,7 @@ from ...rules_extraction.models import (
     PrologRule,
     RulesPipelineConfig,
     FileProcessResult,
+    PrologPredicate,
 )
 from ...config import api_settings
 
@@ -55,7 +56,6 @@ class RuleService:
         self.rules_dir = rules_dir.resolve()
         self.top_k = top_k
 
-        # Component Delegation
         self.repository = RuleRepository(
             rules_dir=self.rules_dir, index_path=index_path.resolve()
         )
@@ -66,10 +66,11 @@ class RuleService:
         """Extracts technical terms from provenance for keyword matching.
 
         Args:
-            record: The index record containing the provenance path.
+            record (FileProcessResult): 
+                The index record containing the provenance path.
 
         Returns:
-            A space-separated string of predicates and atoms.
+            str: A space-separated string of predicates and atoms.
         """
         provenance_path = self.repository.resolve_path(
             record.get("provenance_path"), required=False
@@ -96,18 +97,26 @@ class RuleService:
             )
             return ""
 
-    def _get_predicate_terms(self, predicate) -> list[str]:
-        """Helper to extract name and argument values from a predicate."""
+    def _get_predicate_terms(self, predicate: PrologPredicate) -> list[str]:
+        """Helper to extract name and argument values from a predicate.
+        
+        Args:
+            predicate (PrologPredicate): A Prolog predicate with its name and terms.
+
+        Returns:
+            list[str]: A list where the first member is a predicate name and next members
+                are its terms/arguments.
+        """
         return [predicate.name, *(str(arg.value) for arg in predicate.args)]
 
     def _record_search_text(self, record: FileProcessResult) -> str:
         """Constructs a rich searchable text block for a record.
 
         Args:
-            record: The index record to process.
+            record (FileProcessResult): The index record to process.
 
         Returns:
-            A string containing metadata and technical terms.
+            str: A string containing metadata and technical terms.
         """
         fields = [
             record.get("source_path", ""),
@@ -126,10 +135,11 @@ class RuleService:
         """Main entry point for rule selection via keyword search.
 
         Args:
-            question: The user query.
+            question (str): The user query.
 
         Returns:
-            A tuple containing selected artifacts and their merged signatures.
+            tuple[list[RuleArtifact], list[RuleSignature]]: 
+                A tuple containing selected artifacts and their merged signatures.
 
         Raises:
             LookupError: If no matching rules or signatures are found.

@@ -17,7 +17,7 @@ from langchain_core.messages import SystemMessage
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from openai import APIError, LengthFinishReasonError
-from pydantic import ValidationError, SecretStr, BaseModel
+from pydantic import ValidationError, SecretStr
 
 from ..config import extraction_settings
 
@@ -250,7 +250,8 @@ def invoke_extractor(
     """Retry schema or validation failures with feedback.
 
     Args:
-        extractor (Runnable[ExtractionInput, RuleBatch]): An LangChain LLM chain that extracts rules.
+        extractor (Runnable[ExtractionInput, RuleBatch]): 
+            An LangChain LLM chain that extracts rules.
         source_text (str): A text from which rules are extracted.
         label (str): A label / name for this rules extraction task.
         repair_attempts (int): How many times LLM chain can be reinvoked to fix validation errors.

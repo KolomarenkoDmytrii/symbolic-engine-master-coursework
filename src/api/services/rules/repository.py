@@ -35,7 +35,7 @@ class RuleRepository:
         """Safely loads the rule index from disk.
 
         Returns:
-            A list of rule index records.
+            list[FileProcessResult]: A list of rule index records.
 
         Raises:
             FileNotFoundError: If the index file is missing.
@@ -68,11 +68,11 @@ class RuleRepository:
         """Resolves paths relative to the rules directory.
 
         Args:
-            value: The relative path string.
-            required: Whether a missing file should raise an exception.
+            value (Optional[str]): The relative path string.
+            required (bool): Whether a missing file should raise an exception.
 
         Returns:
-            The resolved Path object or None.
+            Optional[Path]: The resolved `Path` object or `None`.
 
         Raises:
             ValueError: If a required path is missing.
@@ -95,10 +95,10 @@ class RuleRepository:
         """Converts an index record into a RuleArtifact.
 
         Args:
-            record: The index record to process.
+            record (FileProcessResult): The index record to process.
 
         Returns:
-            A RuleArtifact instance.
+            RuleArtifact: An artifact that describes the rule properties.
 
         Raises:
             ValueError: If required paths or IDs are missing.
