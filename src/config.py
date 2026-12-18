@@ -1,3 +1,9 @@
+"""Configuration data and parameters that are used by all other modules.
+
+This module defines the settings for RST processing, LLM model configurations,
+extraction limits, and API-specific settings used for graph and rule services.
+"""
+
 from dataclasses import dataclass
 from typing import Sequence, TypedDict, Callable, Any, cast
 
@@ -17,17 +23,27 @@ from pydantic import SecretStr
 load_dotenv()
 
 
-DEFAULT_BASE_URL = "https://router.huggingface.co/v1"
-DEFAULT_MODEL = "google/gemma-3-27b-it:deepinfra"
+DEFAULT_BASE_URL: str = "https://router.huggingface.co/v1"
+"""The default base URL for the OpenAI-compatible LLM endpoint."""
 
-DOCS_DIR = Path("./documents")
+DEFAULT_MODEL: str = "google/gemma-3-27b-it:deepinfra"
+"""The default model identifier used if no model is specified in environment variables."""
+
+DOCS_DIR: Path = Path("./documents")
+"""The default path to the directory containing source documents."""
 
 
 @dataclass(frozen=True)
 class RstSettings:
-    """Configuration shared by the RST processing classes."""
+    """Configuration shared by the RST processing classes.
 
-    # docs_root: Path
+    Attributes:
+        max_files_per_batch (int): Maximum number of files to process in a single batch.
+        max_chars_per_batch (int): Maximum number of characters to process in a single batch.
+        chunk_limit (int): Limit for the size of processed chunks.
+        excluded_nodes (tuple[type[nodes.Node], ...]): Tuple of docutils node types to be ignored.
+    """
+
     max_files_per_batch: int = 20
     max_chars_per_batch: int = 100_000
     chunk_limit: int = 12_000
@@ -42,6 +58,15 @@ class RstSettings:
 
 @dataclass(frozen=True)
 class ModelSettings:
+    """Settings for LLM model connection and generation.
+
+    Attributes:
+        base_url (str): The API endpoint URL for the LLM.
+        api_key (str): The authentication key for the LLM provider.
+        model (str): The identifier of the model to be used.
+        temperature (float): Sampling temperature for generation. Defaults to 0.1.
+    """
+
     base_url: str
     api_key: str
     model: str
@@ -50,11 +75,26 @@ class ModelSettings:
 
 @dataclass(frozen=True)
 class BatchLimits:
+    """Limits for batch processing during data extraction.
+
+    Attributes:
+        max_files (int): Maximum number of files per batch. Defaults to 16.
+        max_chars (int): Maximum number of characters per batch. Defaults to 500,000.
+    """
+
     max_files: int = 16
     max_chars: int = 500_000
 
 
 class Labels(TypedDict):
+    """Vocabulary labels for extraction.
+
+    Attributes:
+        entity_labels (Sequence[str]): List of allowed entity labels.
+        relation_labels (Sequence[str]): List of allowed relation labels.
+        atoms (Sequence[str]): List of Prolog atoms.
+    """
+
     entity_labels: Sequence[str]
     relation_labels: Sequence[str]
     atoms: Sequence[str]
@@ -62,6 +102,18 @@ class Labels(TypedDict):
 
 @dataclass(frozen=True)
 class ExtractionSettings:
+    """Configuration for the knowledge graph extraction process.
+
+    Attributes:
+        model (ModelSettings): LLM settings used for extraction.
+        builder_name (str): Name of the RetriCo builder.
+        entity_labels (Sequence[str]): Sequence of valid entity types.
+        relation_labels (Sequence[str]): Sequence of valid relation types.
+        graph_store (retrico.BaseStoreConfig): Configuration for the graph database.
+        limits (BatchLimits): Limits for the extraction batch processing.
+        chunk_method (str): Method used for chunking documents (e.g., 'paragraph').
+    """
+
     model: ModelSettings
     builder_name: str
     entity_labels: Sequence[str]
@@ -77,10 +129,6 @@ with open(
 ) as labels_file:
     _labels = json.load(labels_file)
 
-# Export atoms for use in other services
-prolog_atoms = set(_labels.get("atoms", []))
-print(f"DEBUG: Exported prolog_atoms: {prolog_atoms}")  # <--- ADD THIS
-
 extraction_settings = ExtractionSettings(
     model=ModelSettings(
         base_url=os.getenv("OPENAI_API_BASE_URL", DEFAULT_BASE_URL),
@@ -92,10 +140,24 @@ extraction_settings = ExtractionSettings(
     relation_labels=_labels["relation_labels"],
     graph_store=retrico.FalkorDBLiteConfig(),
 )
+"""Configuration for the knowledge graph extraction process 
+(object of `ExtractionSettings` class).
+"""
 
 
 def _load_factory(spec: str) -> Callable[[], Any]:
-    """Load a zero-argument factory from 'package.module:callable'."""
+    """Load a zero-argument factory from 'package.module:callable'.
+
+    Args:
+        spec (str): A string in the format 'package.module:callable'.
+
+    Returns:
+        Callable[[], Any]: The callable factory function.
+
+    Raises:
+        ValueError: If the spec string is not in the correct format.
+        TypeError: If the loaded attribute is not callable.
+    """
     module_name, separator, attribute_name = spec.partition(":")
     if not separator or not module_name or not attribute_name:
         raise ValueError("Factory must be specified as 'package.module:callable'.")
@@ -111,6 +173,16 @@ def _load_factory(spec: str) -> Callable[[], Any]:
 
 @dataclass(frozen=True)
 class APISettings:
+    """Settings for the API services and their LLM/Graph dependencies.
+
+    Attributes:
+        rules_dir (Path): Directory containing the rule files.
+        index_json (Path): Path to the rule index JSON file.
+        model_name (str): Name of the LLM model to use for API requests.
+        base_url (str): Base URL for the LLM API.
+        temperature (float): Generation temperature. Defaults to 0.0.
+    """
+
     rules_dir: Path
     index_json: Path
     model_name: str
@@ -119,14 +191,31 @@ class APISettings:
 
     @property
     def rulers_directory(self) -> Path:
-        # Retains compatibility with the dependency code already shown.
+        """Path to the rules directory.
+
+        Returns:
+            Path: The directory where rules are stored.
+        """
         return self.rules_dir
 
     @property
     def rules_index(self) -> Path:
+        """Path to the rule index file.
+
+        Returns:
+            Path: The path to index.json.
+        """
         return self.index_json
 
     def create_llm(self) -> ChatOpenAI:
+        """Creates and configures a ChatOpenAI instance.
+
+        Returns:
+            ChatOpenAI: A configured LLM client.
+
+        Raises:
+            RuntimeError: If the OPENAI_API_KEY environment variable is not set.
+        """
         api_key = cast(SecretStr, os.getenv("OPENAI_API_KEY"))
         if not api_key:
             raise RuntimeError("Set OPENAI_API_KEY to configure the API model.")
@@ -139,6 +228,11 @@ class APISettings:
         )
 
     def create_graph_repository(self) -> BaseGraphStore:
+        """Creates a graph repository based on extraction settings.
+
+        Returns:
+            BaseGraphStore: An initialized graph store instance.
+        """
         return retrico.create_graph_store(extraction_settings.graph_store)
 
 
@@ -148,10 +242,26 @@ api_settings = APISettings(
     model_name=os.getenv("OPENAI_MODEL", DEFAULT_MODEL),
     base_url=os.getenv("OPENAI_API_BASE_URL", DEFAULT_BASE_URL),
 )
+"""Settings for the API services and their LLM/Graph dependencies 
+(object of `APISettings` class).
+"""
 
 
+@dataclass(frozen=True)
 class GraphSearchSettings:
-    """Settings for RetriCo graph search."""
+    """Settings for RetriCo graph search, including index names and search limits.
+
+    Attributes:
+        ENTITY_VECTOR_INDEX (str): Index name for entity embeddings.
+        COMMUNITY_VECTOR_INDEX (str): Index name for community embeddings.
+        ENTITY_TOP_K (int): Number of top results for entity search.
+        COMMUNITY_TOP_K (int): Number of top results for community search.
+        FUSION_TOP_K (int): Number of top results after fusing entity and community search.
+        ENTITY_MAX_HOPS (int): Maximum number of hops for entity traversal.
+        COMMUNITY_MAX_HOPS (int): Maximum number of hops for community traversal.
+        EMBEDDING_METHOD (str): The embedding technique to use.
+        EMBEDDING_MODEL (str): The model name for generating embeddings.
+    """
 
     ENTITY_VECTOR_INDEX = "entity_embeddings"
     COMMUNITY_VECTOR_INDEX = "community_embeddings"

@@ -50,7 +50,15 @@ async def _run_graph_extraction() -> None:
     )
 
 
-@router.post("/query", response_model=GraphResponse)
+@router.post(
+    "/query",
+    response_model=GraphResponse,
+    summary="Search knowledge graph",
+    responses={
+        422: {"description": "Malformed query request."},
+        500: {"description": "Internal error during graph query."},
+    },
+)
 async def query_graph_endpoint(
     request: GraphSearchRequest,
     service: GraphService = Depends(get_graph_service),
@@ -80,7 +88,16 @@ async def query_graph_endpoint(
         ) from exc
 
 
-@router.post("/extract", response_model=GraphExtractionResponse)
+@router.post(
+    "/extract",
+    response_model=GraphExtractionResponse,
+    summary="Extract knowledge graph",
+    responses={
+        404: {"description": "Documentation directory not found."},
+        422: {"description": "Invalid extraction parameters."},
+        500: {"description": "Knowledge graph extraction failed."},
+    },
+)
 async def extract_graph_endpoint() -> GraphExtractionResponse:
     """
     Triggers the process of extracting a knowledge graph from the documentation directory.

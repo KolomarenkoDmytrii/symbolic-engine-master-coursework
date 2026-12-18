@@ -11,11 +11,10 @@ import logging
 from pathlib import Path
 from typing import Optional
 
-from .rules.repository import RuleRepository
+from .rules.repository import RuleRepository, RuleArtifact
 from .rules.search import RuleSearcher
 from .rules.signatures import SignatureManager, RuleSignature, signature_from_rule
 
-from ...data_models import RuleArtifact
 from ...rules_extraction.pipeline import process_file
 from ...rules_extraction.extraction import build_chains
 from ...rules_extraction.models import (

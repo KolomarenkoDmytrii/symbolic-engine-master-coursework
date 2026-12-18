@@ -8,7 +8,7 @@ from ..schemas import ReasoningRequest, ProofResponse
 router = APIRouter()
 
 
-@router.post("/query")
+@router.post("/query", response_model=ProofResponse, summary="Execute reasoning query")
 async def run_query(
     request: ReasoningRequest,
     service: PrologService = Depends(get_prolog_service),  # Injected singleton

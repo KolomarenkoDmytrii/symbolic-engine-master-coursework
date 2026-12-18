@@ -43,7 +43,16 @@ async def _run_rule_extraction(
     return await service.run_extraction_pipeline(DOCS_DIR)
 
 
-@router.post("/select", response_model=RuleSelectionResponse)
+@router.post(
+    "/select",
+    response_model=RuleSelectionResponse,
+    summary="Select applicable rules",
+    responses={
+        404: {"description": "No matching rules or index missing."},
+        422: {"description": "Invalid input format."},
+        500: {"description": "Unexpected error during rule selection."},
+    },
+)
 def select_rules_endpoint(
     payload: RuleSelectionRequest,
     service: RuleService = Depends(get_rule_service),
@@ -89,7 +98,16 @@ def select_rules_endpoint(
         ) from exc
 
 
-@router.post("/extract", response_model=RuleExtractionResponse)
+@router.post(
+    "/extract",
+    response_model=RuleExtractionResponse,
+    summary="Extract Prolog rules",
+    responses={
+        404: {"description": "Documentation directory not found."},
+        422: {"description": "Invalid extraction parameters."},
+        500: {"description": "Prolog rule extraction failed."},
+    },
+)
 async def extract_rules_endpoint(
     service: RuleService = Depends(get_rule_service),
 ) -> RuleExtractionResponse:

@@ -6,7 +6,7 @@ import json
 import logging
 from typing import TypedDict
 
-from ....data_models import RuleArtifact
+from .repository import RuleArtifact
 from ....rules_extraction.models import PrologRule
 
 logger = logging.getLogger(__name__)
@@ -16,12 +16,12 @@ class RuleSignature(TypedDict):
     """Structured definition of a Prolog rule signature.
 
     Attributes:
-        predicate: The name of the Prolog predicate.
-        args: The list of argument values.
-        arity: The number of arguments.
-        artifacts: List of artifact IDs contributing to this signature.
-        domains: List of domains associated with the rule.
-        evidence: List of evidence strings supporting the rule.
+        predicate (str): The name of the Prolog predicate.
+        args (list[str]): The list of argument values.
+        arity (int): The number of arguments.
+        artifacts (list[str]): List of artifact IDs contributing to this signature.
+        domains (list[str]): List of domains associated with the rule.
+        evidence (list[str]): List of evidence strings supporting the rule.
     """
 
     predicate: str
@@ -102,7 +102,7 @@ class SignatureManager:
         """Merges a signature into the map, aggregating attributes and removing duplicates.
 
         Args:
-            signature_map (dict[tuple[str, int], RuleSignature]): 
+            signature_map (dict[tuple[str, int], RuleSignature]):
                 Map of (predicate, arity) to RuleSignature.
             signature (RuleSignature): The signature to merge.
         """

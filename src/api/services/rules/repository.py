@@ -6,11 +6,40 @@ import json
 import logging
 from pathlib import Path
 from typing import Optional
+from dataclasses import dataclass
 
-from ....data_models import RuleArtifact
 from ....rules_extraction.models import FileProcessResult
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class RuleArtifact:
+    """Represents a processed Prolog rule artifact and its associated metadata.
+
+    This class serves as a data carrier that links the original source documentation
+    to its extracted Prolog logic and the provenance data used for signature
+    extraction and search ranking.
+
+    Attributes:
+        artifact_id (str): A unique identifier for the artifact, typically the
+            relative source path of the original documentation.
+        prolog_path (Path): The filesystem path to the generated Prolog (.pl) file.
+        provenance_path (Path): The filesystem path to the provenance JSON file
+            containing detailed rule definitions and evidence.
+        domain (str): The specific functional domain or category this rule
+            belongs to (e.g., 'security', 'networking').
+        intents (tuple[str, ...]): A collection of intent identifiers associated
+            with the rules in this artifact.
+        source_path (str): The original path from which the rule was extracted.
+    """
+
+    artifact_id: str
+    prolog_path: Path
+    provenance_path: Path
+    domain: str
+    intents: tuple[str, ...]
+    source_path: str
 
 
 class RuleRepository:
