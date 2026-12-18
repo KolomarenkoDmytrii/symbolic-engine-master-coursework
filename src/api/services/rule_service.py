@@ -9,12 +9,12 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Optional
 
 from .rules.repository import RuleRepository, RuleArtifact
 from .rules.search import RuleSearcher
 from .rules.signatures import SignatureManager, RuleSignature, signature_from_rule
 
+from .prolog.prolog_utils import PredicateArity
 from ...rules_extraction.pipeline import process_file
 from ...rules_extraction.extraction import build_chains
 from ...rules_extraction.models import (
@@ -65,7 +65,7 @@ class RuleService:
         """Extracts technical terms from provenance for keyword matching.
 
         Args:
-            record (FileProcessResult): 
+            record (FileProcessResult):
                 The index record containing the provenance path.
 
         Returns:
@@ -98,7 +98,7 @@ class RuleService:
 
     def _get_predicate_terms(self, predicate: PrologPredicate) -> list[str]:
         """Helper to extract name and argument values from a predicate.
-        
+
         Args:
             predicate (PrologPredicate): A Prolog predicate with its name and terms.
 
@@ -137,7 +137,7 @@ class RuleService:
             question (str): The user query.
 
         Returns:
-            tuple[list[RuleArtifact], list[RuleSignature]]: 
+            tuple[list[RuleArtifact], list[RuleSignature]]:
                 A tuple containing selected artifacts and their merged signatures.
 
         Raises:
@@ -155,7 +155,7 @@ class RuleService:
             raise LookupError("No matching rules found for the given query.")
 
         artifacts: list[RuleArtifact] = []
-        signature_map: dict[tuple[str, int], RuleSignature] = {}
+        signature_map: dict[PredicateArity, RuleSignature] = {}
 
         for record in selected_records:
             try:
@@ -193,7 +193,7 @@ class RuleService:
 
         Returns:
             tuple[list[FileProcessResult], list[RuleSignature]]:
-                A tuple containing the list of file process results and 
+                A tuple containing the list of file process results and
                 the merged signatures.
         """
         extractor, metadata_chain = build_chains(
@@ -201,7 +201,7 @@ class RuleService:
         )
 
         all_extracted_results: list[FileProcessResult] = []
-        signature_map: dict[tuple[str, int], RuleSignature] = {}
+        signature_map: dict[PredicateArity, RuleSignature] = {}
 
         # Create config once for the whole pipeline run
         config = RulesPipelineConfig(
@@ -233,7 +233,7 @@ class RuleService:
         self,
         source: Path,
         config: RulesPipelineConfig,
-    ) -> Optional[tuple[FileProcessResult, list[RuleSignature]]]:
+    ) -> tuple[FileProcessResult, list[RuleSignature]] | None:
         """Handles the extraction and signature parsing for a single file.
 
         Args:

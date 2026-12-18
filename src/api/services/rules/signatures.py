@@ -7,6 +7,7 @@ import logging
 from typing import TypedDict
 
 from .repository import RuleArtifact
+from ..prolog.prolog_utils import PredicateArity
 from ....rules_extraction.models import PrologRule
 
 logger = logging.getLogger(__name__)
@@ -96,13 +97,13 @@ class SignatureManager:
 
     def merge_signature(
         self,
-        signature_map: dict[tuple[str, int], RuleSignature],
+        signature_map: dict[PredicateArity, RuleSignature],
         signature: RuleSignature,
     ) -> None:
         """Merges a signature into the map, aggregating attributes and removing duplicates.
 
         Args:
-            signature_map (dict[tuple[str, int], RuleSignature]):
+            signature_map (dict[PredicateArity, RuleSignature]):
                 Map of (predicate, arity) to RuleSignature.
             signature (RuleSignature): The signature to merge.
         """

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 
 from .services.rules.signatures import RuleSignature
+from .services.prolog.prolog_utils import PrologArg
 from ..rules_extraction.models import FileProcessResult
 
 
@@ -50,7 +51,7 @@ class ReasoningRequest(BaseModel):
     Attributes:
         rule_set_id (str): The ID of the rule set to be used for this reasoning.
         goal (Goal): The logical goal to execute.
-        facts (list[FactEntry] | dict[str, Any]): Key-value pairs or structured
+        facts (list[FactEntry]): Key-value pairs or structured
             FactEntry objects to inject as facts.
     """
 
@@ -70,12 +71,14 @@ class ProofAtom(BaseModel):
 
     Attributes:
         predicate (str): The predicate name of the atom.
-        args (list[Any]): The arguments associated with the predicate.
+        args (list[PrologArg]): The arguments associated with the predicate.
     """
 
     model_config = ConfigDict(extra="forbid")
     predicate: str = Field(min_length=1, description="The predicate name of the atom.")
-    args: list[Any] = Field(description="The arguments associated with the predicate.")
+    args: list[PrologArg] = Field(
+        description="The arguments associated with the predicate."
+    )
 
 
 class ProofStep(BaseModel):
@@ -195,10 +198,10 @@ class GraphResponse(BaseModel):
     """The response containing facts retrieved from the knowledge graph.
 
     Attributes:
-        facts (list[dict[str, Any]]): A list of retrieved facts.
+        facts (list[FactEntry]): A list of retrieved facts.
     """
 
-    facts: list[dict[str, Any]] = Field(
+    facts: list[FactEntry] = Field(
         default_factory=list, description="A list of retrieved facts."
     )
 
@@ -232,15 +235,29 @@ class RuleSelectionRequest(BaseModel):
         return value
 
 
+class SelectedRule(BaseModel):
+    """Represents a rule selected for a specific task.
+
+    Attributes:
+        artifact_id (str): The identifier of the artifact containing the rule.
+        domain (str): The domain the rule belongs to.
+    """
+
+    artifact_id: str = Field(
+        ..., description="The identifier of the artifact containing the rule."
+    )
+    domain: str = Field(..., description="The domain the rule belongs to.")
+
+
 class RuleSelectionResponse(BaseModel):
     """The response containing selected rules and their signatures.
 
     Attributes:
-        selected_rules (list[dict[str, Any]]): The rules selected for the task.
-        signatures (list[dict[str, Any]]): The signatures of the selected rules.
+        selected_rules (list[SelectedRule]): The rules selected for the task.
+        signatures (list[RuleSignature]): The signatures of the selected rules.
     """
 
-    selected_rules: list[dict[str, Any]] = Field(
+    selected_rules: list[SelectedRule] = Field(
         description="The rules selected for the task."
     )
     signatures: list[RuleSignature] = Field(
@@ -296,14 +313,14 @@ class RuleExtractionResponse(BaseModel):
     """The response containing extracted rules and their signatures.
 
     Attributes:
-        extracted_rules (list[dict[str, Any]]): The extracted rules.
-        signatures (list[Any]): The signatures of the extracted rules.
+        extracted_rules (list[FileProcessResult]): The extracted rules.
+        signatures (list[RuleSignature]): The signatures of the extracted rules.
     """
 
     extracted_rules: list[FileProcessResult] = Field(
         default_factory=list, description="The extracted rules."
     )
-    signatures: list[Any] = Field(
+    signatures: list[RuleSignature] = Field(
         default_factory=list, description="The signatures of the extracted rules."
     )
 

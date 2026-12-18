@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 from pathlib import Path
-from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -26,14 +24,6 @@ router = APIRouter(
     prefix="/graph",
     tags=["Knowledge Graph"],
 )
-
-
-async def _call_maybe_async(func: Any, *args: Any, **kwargs: Any) -> Any:
-    """Invoke a callable that may return either a synchronous value or an awaitable."""
-    result = func(*args, **kwargs)
-    if inspect.isawaitable(result):
-        return await result
-    return result
 
 
 async def _run_graph_extraction() -> None:

@@ -12,6 +12,7 @@ from .prolog_utils import (
     parse_prolog_clauses,
 )
 
+from .prolog_utils import PredicateArity
 from ...schemas import FactEntry
 
 logger = logging.getLogger(__name__)
@@ -42,9 +43,8 @@ def _build_discontiguous_header(source: str) -> str:
 
 def build_program(
     source_text: str,
-    # facts: dict[str, list[list[PrologArg]]],
     facts: list[FactEntry],
-    external_predicates: set[tuple[str, int]],
+    external_predicates: set[PredicateArity],
     diagnostic_rules: str,
 ) -> tuple[str, list[str]]:
     """Assembles the final Prolog program incorporating source, facts, and diagnostics.
@@ -52,7 +52,7 @@ def build_program(
     Args:
         source_text (str): The rule set source code.
         facts (list[FactEntry]): List of ground facts to be asserted.
-        external_predicates (set[tuple[str, int]]): Signatures to be declared dynamic.
+        external_predicates (set[PredicateArity]): Signatures to be declared dynamic.
         diagnostic_rules (str): The Prolog code used for the diagnostic
             engine to identify missing facts.
 

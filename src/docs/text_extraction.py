@@ -1,6 +1,6 @@
 """Text extraction utils, in particular from RST files."""
 
-from typing import Optional, Iterator, Iterable
+from typing import Iterator, Iterable
 
 import io
 import sys
@@ -17,13 +17,14 @@ def find_rst_files(docs_dir: Path) -> Iterator[Path]:
     yield from docs_dir.rglob("*.rst")
 
 
-def _parse_rst(path: Path, warnings: Optional[io.StringIO] = None) -> nodes.document:
+def _parse_rst(path: Path, warnings: io.StringIO | None = None) -> nodes.document:
     """
     Parses RST source into a docutils doctree.
 
     Args:
         path (Path): A path to a parsed file.
-        warnings (Optional[io.StringIO]): An I/O stream of `docutils` warnings.
+        warnings (io.StringIO | None): An I/O stream of `docutils` warnings. 
+        Defaults to `None`.
 
     Returns:
         docutils.nodes.document: A tree of the parsed document.

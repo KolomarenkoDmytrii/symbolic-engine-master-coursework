@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Sequence, Any
+from typing import Sequence
 
 import json
 import os
 import tempfile
 from pathlib import Path
 
-from .models import PrologRule, PrologPredicate
+from .models import PrologRule, PrologPredicate, ProvenanceRecord
 
 # Map extracted operators to Prolog symbols
 # Note: 'eq' in our schema maps to '==' (arithmetic equality) or '=' (unification)
@@ -26,7 +26,7 @@ OPERATOR_MAP = {
 
 def render_predicate(pred: PrologPredicate) -> str:
     """Pure rendering of the new PrologPredicate model.
-    
+
     Args:
         pred (PrologPredicate): A `PrologPredicate` object that contains a Prolog predicate.
     """
@@ -40,7 +40,7 @@ def render_prolog(rules: Sequence[PrologRule]) -> str:
 
     Each rule is processed as follows:
     - If the rule has no alternatives, it is rendered as a Prolog fact.
-    - If the rule has alternatives, each alternative is rendered as a separate 
+    - If the rule has alternatives, each alternative is rendered as a separate
       Prolog clause (Head :- Body), effectively implementing a logical OR.
     - Body predicates within an alternative are joined by commas (logical AND).
 
@@ -77,7 +77,7 @@ def render_prolog(rules: Sequence[PrologRule]) -> str:
 
 def atomic_write_text(path: Path, content: str) -> None:
     """Write text content atomically via a temporary file and atomic replacement.
-    
+
     Args:
         path (Path): A path of the file to write.
         content (str): A text that must be written.
@@ -104,12 +104,14 @@ def atomic_write_text(path: Path, content: str) -> None:
             temporary_path.unlink()
 
 
-def atomic_write_json(path: Path, data: Any) -> None:
+def atomic_write_provenance(path: Path, data: ProvenanceRecord) -> None:
     """Serialize data to JSON and write atomically.
-    
+
     Args:
-        path (Path): A path of the file to write.
-        data (Any): A seriazable by `json.dumps` object.
+        path (Path): Destination path for the provenance JSON file.
+        data (ProvenanceRecord): Provenance record to serialize.
     """
-    content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    content = (
+        json.dumps(data.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+    )
     atomic_write_text(path, content)

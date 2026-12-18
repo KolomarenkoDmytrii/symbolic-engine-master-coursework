@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Optional
 from dataclasses import dataclass
 
 from ....rules_extraction.models import FileProcessResult
@@ -92,16 +91,16 @@ class RuleRepository:
         return []
 
     def resolve_path(
-        self, value: Optional[str], required: bool = True
-    ) -> Optional[Path]:
+        self, value: str | None, required: bool = True
+    ) -> Path | None:
         """Resolves paths relative to the rules directory.
 
         Args:
-            value (Optional[str]): The relative path string.
+            value (str | None): The relative path string.
             required (bool): Whether a missing file should raise an exception.
 
         Returns:
-            Optional[Path]: The resolved `Path` object or `None`.
+            Path | None: The resolved `Path` object or `None`.
 
         Raises:
             ValueError: If a required path is missing.

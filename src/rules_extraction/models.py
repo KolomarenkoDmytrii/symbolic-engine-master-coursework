@@ -8,7 +8,7 @@ structures used for provenance and pipeline configuration.
 
 from __future__ import annotations
 
-from typing import Optional, Any, TypedDict, TypeVar
+from typing import TypedDict, TypeVar, Literal
 
 import re
 from dataclasses import dataclass
@@ -35,8 +35,10 @@ class PrologTerm(BaseModel):
         is_variable (bool): Whether the term is a Prolog variable.
     """
 
-    value: str
-    is_variable: bool = False
+    value: str = Field(description="The string representation of the term.")
+    is_variable: bool = Field(
+        default=False, description="Whether the term is a Prolog variable."
+    )
 
     @model_validator(mode="after")
     def validate_term_format(self) -> "PrologTerm":
@@ -74,19 +76,21 @@ class PrologPredicate(BaseModel):
         args (list[PrologTerm]): The arguments of the predicate.
     """
 
-    name: str
-    args: list[PrologTerm]
+    name: str = Field(
+        description="The name of the predicate (must be a lowercase atom)."
+    )
+    args: list[PrologTerm] = Field(description="The arguments of the predicate.")
 
     @model_validator(mode="before")
     @classmethod
-    def ensure_args_are_terms(cls, data: Any) -> Any:
+    def ensure_args_are_terms(cls, data: object) -> object:
         """Ensures that arguments provided as strings are converted to PrologTerm objects.
 
         Args:
-            data (Any): The input data to the model.
+            data (object): Raw input, which may be any Python object.
 
         Returns:
-            Any: The processed data.
+            object: Input with string arguments converted when it is a dictionary.
         """
         # Avoid mutating a dictionary owned by the caller.
         if not isinstance(data, dict):
@@ -128,11 +132,16 @@ class PrologRuleAlternative(BaseModel):
 
     Attributes:
         predicates (list[PrologPredicate]): The list of predicates in this alternative.
-        description (Optional[str]): An optional description of this specific alternative.
+        description (str | None): An optional description of this specific alternative.
     """
 
-    predicates: list[PrologPredicate] = Field(default_factory=list)
-    description: Optional[str] = None
+    predicates: list[PrologPredicate] = Field(
+        default_factory=list, description="The list of predicates in this alternative."
+    )
+    description: str | None = Field(
+        default=None,
+        description="An optional description of this specific alternative.",
+    )
 
 
 class PrologRule(BaseModel):
@@ -147,16 +156,18 @@ class PrologRule(BaseModel):
         evidence (str): The source text quotation supporting this rule.
     """
 
-    head: PrologPredicate
-    alternatives: list[PrologRuleAlternative]
-    evidence: str
+    head: PrologPredicate = Field(description="The head of the rule.")
+    alternatives: list[PrologRuleAlternative] = Field(
+        description="The possible bodies for the rule."
+    )
+    evidence: str = Field(description="The source text quotation supporting this rule.")
 
     @model_validator(mode="after")
     def validate_logic(self) -> "PrologRule":
         """Validates the logical consistency of the rule.
 
         Checks:
-        1. Head does not contain the anonymous variable '_'.
+        1. Head does not contain the anonymous variable `_`.
         2. Head variables are bound in every alternative.
         3. Prevents mixing empty alternatives (facts) with non-empty ones.
 
@@ -219,15 +230,10 @@ class RuleBatch(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    summary: str
-    rules: list[PrologRule]
-
-
-class RuleProvenance(BaseModel):
-    """The metadata of a particular ruleset.
-
-    Used to track the origin and versioning of extracted logical rules.
-    """
+    summary: str = Field(description="A summary of the extracted rules for this batch.")
+    rules: list[PrologRule] = Field(
+        description="The list of rules extracted from the text."
+    )
 
 
 class DocumentMetadata(BaseModel):
@@ -238,8 +244,10 @@ class DocumentMetadata(BaseModel):
         domain (str): The subject domain of the document.
     """
 
-    description: str
-    domain: str
+    description: str = Field(
+        description="A detailed description of the document's functionality."
+    )
+    domain: str = Field(description="The subject domain of the document.")
 
 
 class ExtractionInput(TypedDict):
@@ -277,14 +285,14 @@ class RulesPipelineConfig:
             The LangChain LLM chain used for rule extraction.
         metadata_chain (Runnable[MetadataInput, DocumentMetadata]):
             The LangChain LLM chain used for metadata generation.
-        rst_settings (Optional[RstSettings]): Specific settings for RST text extraction.
+        rst_settings (RstSettings | None): Specific settings for RST text extraction.
     """
 
     input_root: Path
     output_root: Path
     extractor: Runnable[ExtractionInput, RuleBatch]
     metadata_chain: Runnable[MetadataInput, DocumentMetadata]
-    rst_settings: Optional[RstSettings] = None
+    rst_settings: RstSettings | None = None
 
 
 @dataclass
@@ -298,7 +306,7 @@ class ProvenanceData:
         metadata (DocumentMetadata): Generated metadata for the document.
         rules (list[PrologRule]): The final list of deduplicated rules.
         summaries (list[str]): Summaries produced for each chunk.
-        chunk_errors (list[dict[str, Exception]]): Records of failures during chunk processing.
+        chunk_errors (list[ChunkError]): Records of failures during chunk processing.
     """
 
     output_path: Path
@@ -307,7 +315,7 @@ class ProvenanceData:
     metadata: DocumentMetadata
     rules: list[PrologRule]
     summaries: list[str]
-    chunk_errors: list[dict[str, Exception]]
+    chunk_errors: list[ChunkError]
 
 
 @dataclass(frozen=True)
@@ -327,6 +335,18 @@ class ProvenanceResult:
     generated_at: str
 
 
+class ChunkError(TypedDict):
+    """An extraction error associated with a document chunk.
+
+    Attributes:
+        chunk (int): One-based index of the chunk that failed.
+        error (str): Error type and message.
+    """
+
+    chunk: int
+    error: str
+
+
 class FileProcessResult(TypedDict):
     """Summary of the processing result for a single source file.
 
@@ -339,7 +359,7 @@ class FileProcessResult(TypedDict):
         status (str): Processing status.
         rule_count (int): Number of rules extracted.
         source_sha256 (str): SHA256 hash of the source file.
-        chunk_errors (list[dict[str, Any]]): list of errors encountered per chunk.
+        chunk_errors (list[ChunkError]): list of errors encountered per chunk.
         generated_at (str): ISO timestamp of generation.
     """
 
@@ -351,8 +371,46 @@ class FileProcessResult(TypedDict):
     status: str
     rule_count: int
     source_sha256: str
-    chunk_errors: list[dict[str, Any]]
+    chunk_errors: list[ChunkError]
     generated_at: str
+
+
+RuleExtractionStatus = Literal["complete", "partial", "failed"]
+"""Overall processing status of extraction of a rules set."""
+
+
+class ProvenanceRecord(BaseModel):
+    """JSON-serializable provenance information for an extracted rules artifact.
+
+    Attributes:
+        source_path (str): Source document path relative to the input root.
+        source_sha256 (str): SHA-256 hash of the source document.
+        description (str): Description of the source document.
+        domain (str): Subject domain of the source document.
+        status (RuleExtractionStatus): Overall processing status.
+        rule_count (int): Number of deduplicated rules.
+        summaries (list[str]): Summaries produced during extraction.
+        chunk_errors (list[ChunkError]): Errors encountered while processing chunks.
+        rules (list[dict[str, JsonValue]]): Serialized extracted Prolog rules.
+        prolog_path (str): Path to the generated Prolog file.
+        generated_at (str): ISO-formatted generation timestamp.
+    """
+
+    source_path: str = Field(
+        description="Source document path relative to the input root."
+    )
+    source_sha256: str = Field(description="SHA-256 hash of the source document.")
+    description: str = Field(description="Description of the source document.")
+    domain: str = Field(description="Subject domain of the source document.")
+    status: RuleExtractionStatus = Field(description="Overall processing status.")
+    rule_count: int = Field(description="Number of deduplicated rules.")
+    summaries: list[str] = Field(description="Summaries produced during extraction.")
+    chunk_errors: list[ChunkError] = Field(
+        description="Errors encountered while processing chunks."
+    )
+    rules: list[PrologRule] = Field(description="Serialized extracted Prolog rules.")
+    prolog_path: str = Field(description="Path to the generated Prolog file.")
+    generated_at: str = Field(description="ISO-formatted generation timestamp.")
 
 
 InputT = TypeVar("InputT", ExtractionInput, MetadataInput)

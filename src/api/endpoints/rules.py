@@ -11,6 +11,7 @@ from ..schemas import (
     RuleExtractionResponse,
     RuleSelectionRequest,
     RuleSelectionResponse,
+    SelectedRule,
 )
 from ..services.rules.signatures import RuleSignature
 from ..services.rule_service import RuleService
@@ -72,7 +73,8 @@ def select_rules_endpoint(
 
         return RuleSelectionResponse(
             selected_rules=[
-                {"artifact_id": a.artifact_id, "domain": a.domain} for a in artifacts
+                SelectedRule(artifact_id=a.artifact_id, domain=a.domain)
+                for a in artifacts
             ],
             signatures=signatures,
         )

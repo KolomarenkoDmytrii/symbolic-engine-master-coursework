@@ -8,9 +8,11 @@ import multiprocessing
 import os
 import queue
 import tempfile
-from typing import Any, Final, Optional
+from typing import Final, TypedDict, Literal
 
 from pyswip import Prolog
+
+from .prolog_utils import PrologArg, PredicateArity
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +20,6 @@ logger = logging.getLogger(__name__)
 MAX_RETURNED_SOLUTIONS: Final[int] = 10
 PROLOG_TIME_LIMIT_SECONDS: Final[float] = 40.0
 
-# Diagnostic rules used to identify missing facts in the Knowledge Graph
 DIAGNOSTIC_RULES: Final[str] = r"""
 :- use_module(library(http/json)).
 
@@ -97,9 +98,42 @@ kg_missing_fact(Goal, Name, Arity, ArgsJson) :-
     maplist(kg_json_arg, Args, JsonArgs),
     atom_json_term(ArgsJson, JsonArgs, []).
 """
+"""Diagnostic rules used to identify missing facts in the Knowledge Graph"""
 
 
-def _run_diagnostic(prolog: Prolog, goal: str) -> list[dict[str, list[str]]]:
+class MissingFact(TypedDict):
+    """A description of a missing fact for Prolog query execution (thus is it failed)
+    with corresponding predicate name and its arguments.
+
+    Attributes:
+        predicate (str): A predicate name of the fact.
+        args (list[PrologArg]): A list of the predicate arguments.
+    """
+
+    predicate: str
+    args: list[PrologArg]
+
+
+class QueryPayload(TypedDict):
+    """Result of executing a Prolog query.
+
+    Attributes:
+        solutions (list[dict[str, str]]): Query results, each mapping Prolog
+            variable names to their string representations. The keys depend on
+            the variables in the query.
+        missing_facts (list[MissingFact]): Facts identified as missing when
+            the query returns no solutions. Each item contains a predicate
+            name and its arguments.
+    """
+
+    solutions: list[dict[str, str]]
+    missing_facts: list[MissingFact]
+
+
+WorkerMessage = tuple[Literal["ok"], QueryPayload] | tuple[Literal["error"], str]
+
+
+def _run_diagnostic(prolog: Prolog, goal: str) -> list[MissingFact]:
     """Runs the diagnostic engine to identify missing KG facts.
 
     Args:
@@ -107,11 +141,11 @@ def _run_diagnostic(prolog: Prolog, goal: str) -> list[dict[str, list[str]]]:
         goal (str): The original query goal.
 
     Returns:
-        list[dict]: A list of missing facts.
+        list[MissingFact]: A list of missing facts.
     """
     diagnostic_query = f"kg_missing_fact(({goal}), Name, Arity, ArgsJson)"
-    seen: set[tuple[str, tuple[str, ...]]] = set()
-    missing_facts: list[dict[str, Any]] = []
+    seen: set[tuple[str, tuple[PrologArg, ...]]] = set()
+    missing_facts: list[MissingFact] = []
 
     for solution in prolog.query(
         diagnostic_query,
@@ -135,7 +169,7 @@ def _run_diagnostic(prolog: Prolog, goal: str) -> list[dict[str, list[str]]]:
 def _run_in_fresh_engine(
     program_text: str,
     fact_terms: list[str],
-    undefined_candidates: list[tuple[str, int]],
+    undefined_candidates: list[PredicateArity],
     goal: str,
     result_queue: multiprocessing.Queue,
 ) -> None:
@@ -144,11 +178,11 @@ def _run_in_fresh_engine(
     Args:
         program_text (str): The complete Prolog program including diagnostic rules.
         fact_terms (list[str]): List of Prolog facts to assert.
-        undefined_candidates (list[tuple[str, int]]): Predicates that should be declared dynamic.
+        undefined_candidates (list[PredicateArity]): Predicates that should be declared dynamic.
         goal (str): The Prolog query to execute.
         result_queue (multiprocessing.Queue): Queue to send the result back to the parent.
     """
-    program_path: Optional[str] = None
+    program_path: str | None = None
     try:
         # Write program to temporary file for consultation
         with tempfile.NamedTemporaryFile(
@@ -180,14 +214,14 @@ def _run_in_fresh_engine(
             )
         ]
 
-        missing_facts: list[dict[str, list[str]]] = []
+        missing_facts: list[MissingFact] = []
         if not solutions:
             missing_facts = _run_diagnostic(prolog, goal)
 
         result_queue.put(
             ("ok", {"solutions": solutions, "missing_facts": missing_facts})
         )
-    except Exception as e: # pylint: disable=broad-exception-caught
+    except Exception as e:  # pylint: disable=broad-exception-caught
         # Catching Exception here is necessary to ensure any crash in the worker
         # process is reported back to the parent via the queue, preventing the
         # parent from hanging until the timeout.
@@ -200,19 +234,20 @@ def _run_in_fresh_engine(
 def execute_prolog_query(
     program_text: str,
     fact_terms: list[str],
-    undefined_candidates: list[tuple[str, int]],
+    undefined_candidates: list[PredicateArity],
     goal: str,
-) -> dict[str, list]:
+) -> QueryPayload:
     """Executes a Prolog query in a separate process to prevent engine pollution.
 
     Args:
         program_text (str): The full Prolog source code.
         fact_terms (list[str]): Facts to be added to the engine.
-        undefined_candidates (list[tuple[str, int]]): Predicate signatures to mark dynamic.
+        undefined_candidates (list[PredicateArity]): Predicate signatures to mark dynamic.
         goal (str): The query to run.
 
     Returns:
-        dict[str, list]: A dictionary containing 'solutions' and 'missing_facts'.
+        QueryPayload: Result of executing a Prolog query. It contains
+        `solutions` and `missing_facts` fields.
 
     Raises:
         TimeoutError: If the process exceeds PROLOG_TIME_LIMIT_SECONDS.
@@ -242,4 +277,4 @@ def execute_prolog_query(
     if status == "error":
         raise RuntimeError(f"Prolog Engine Error: {payload}")
 
-    return payload  # type+ignore
+    return payload

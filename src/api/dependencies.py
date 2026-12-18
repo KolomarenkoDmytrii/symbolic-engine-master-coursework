@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import inspect
-from typing import Any
 import logging
 from pathlib import Path
 import json
 
 from fastapi import FastAPI, HTTPException, Request
+from langchain_openai import ChatOpenAI
+from retrico.store.graph.base import BaseGraphStore
 
 from .services import (
     GraphService,
@@ -42,8 +43,8 @@ class Services:
 
     # Retain these so application shutdown can close infrastructure resources
     # when their implementations provide close() or aclose().
-    llm: Any
-    graph_repository: Any
+    llm: ChatOpenAI
+    graph_repository: BaseGraphStore
 
 
 def create_services() -> Services:

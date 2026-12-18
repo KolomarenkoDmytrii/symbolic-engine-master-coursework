@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import logging
-from typing import Optional, Callable
+from typing import Callable
 
 from langchain_community.retrievers import BM25Retriever
 from langchain_core.documents import Document
@@ -34,13 +34,13 @@ class RuleSearcher:
     """Handles BM25-based search and ranking of rule records.
 
     Attributes:
-        _bm25_cache (Optional[tuple[BM25CacheKey, BM25Retriever]]):
+        _bm25_cache (tuple[BM25CacheKey, BM25Retriever] | None):
             A combined cache of the key and the retriever instance.
     """
 
     def __init__(self) -> None:
         """Initializes the RuleSearcher with an empty cache."""
-        self._bm25_cache: Optional[tuple[BM25CacheKey, BM25Retriever]] = None
+        self._bm25_cache: tuple[BM25CacheKey, BM25Retriever] | None = None
 
     def rank_records(
         self,

@@ -4,14 +4,13 @@ This module defines the settings for RST processing, LLM model configurations,
 extraction limits, and API-specific settings used for graph and rule services.
 """
 
-from dataclasses import dataclass
-from typing import Sequence, TypedDict, Callable, Any, cast
 
-import importlib
+from typing import Sequence, TypedDict, cast
 
 import os
 import json
 from pathlib import Path
+from dataclasses import dataclass
 
 import retrico
 from retrico.store.graph.base import BaseGraphStore
@@ -143,32 +142,6 @@ extraction_settings = ExtractionSettings(
 """Configuration for the knowledge graph extraction process 
 (object of `ExtractionSettings` class).
 """
-
-
-def _load_factory(spec: str) -> Callable[[], Any]:
-    """Load a zero-argument factory from 'package.module:callable'.
-
-    Args:
-        spec (str): A string in the format 'package.module:callable'.
-
-    Returns:
-        Callable[[], Any]: The callable factory function.
-
-    Raises:
-        ValueError: If the spec string is not in the correct format.
-        TypeError: If the loaded attribute is not callable.
-    """
-    module_name, separator, attribute_name = spec.partition(":")
-    if not separator or not module_name or not attribute_name:
-        raise ValueError("Factory must be specified as 'package.module:callable'.")
-
-    module = importlib.import_module(module_name)
-    factory = getattr(module, attribute_name, None)
-
-    if not callable(factory):
-        raise TypeError(f"Configured factory is not callable: {spec}")
-
-    return factory
 
 
 @dataclass(frozen=True)

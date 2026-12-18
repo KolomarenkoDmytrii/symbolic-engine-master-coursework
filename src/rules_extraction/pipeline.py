@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import NamedTuple, TypedDict
 
 import hashlib
 import sys
@@ -12,9 +12,10 @@ from pathlib import Path
 
 from langchain_core.runnables import Runnable
 
+from .models import RuleExtractionStatus
 from ..config import RstSettings
 from ..docs.text_extraction import RstBlockExtractor, chunk_text
-from .compilation import atomic_write_json, atomic_write_text, render_prolog
+from .compilation import atomic_write_provenance, atomic_write_text, render_prolog
 from .extraction import fallback_metadata, invoke_extractor, timed_invoke
 from .models import (
     ExtractionInput,
@@ -26,9 +27,17 @@ from .models import (
     ProvenanceResult,
     FileProcessResult,
     PrologRule,
+    ProvenanceRecord,
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _ChunckError(TypedDict):
+    """Error message per specific chunck number/index."""
+
+    chunk: int
+    error: str
 
 
 class _ChunkExtractionResult(NamedTuple):
@@ -36,7 +45,7 @@ class _ChunkExtractionResult(NamedTuple):
 
     rules: list[PrologRule]
     summaries: list[str]
-    errors: list[dict[str, Exception]]
+    errors: list[_ChunckError]
 
 
 def _extract_chunks(
@@ -58,7 +67,7 @@ def _extract_chunks(
     """
     all_rules: list[PrologRule] = []
     summaries: list[str] = []
-    chunk_errors: list[dict[str, Any]] = []
+    chunk_errors: list[_ChunckError] = []
 
     for index, chunk in enumerate(chunks, start=1):
         label = f"{source} extraction chunk {index}/{len(chunks)} ({len(chunk)} chars)"
@@ -147,30 +156,29 @@ def _write_provenance(data: ProvenanceData) -> ProvenanceResult:
     provenance_path = Path(f"{data.output_path}.json")
     source_hash = hashlib.sha256(data.source.read_bytes()).hexdigest()
 
+    status: RuleExtractionStatus = "complete"
     if data.chunk_errors and not data.rules:
         status = "failed"
     elif data.chunk_errors:
         status = "partial"
-    else:
-        status = "complete"
 
     generated_at = datetime.now(timezone.utc).isoformat()
 
-    atomic_write_json(
+    atomic_write_provenance(
         provenance_path,
-        {
-            "source_path": data.relative_path,
-            "source_sha256": source_hash,
-            "description": data.metadata.description,
-            "domain": data.metadata.domain,
-            "status": status,
-            "rule_count": len(data.rules),
-            "summaries": data.summaries,
-            "chunk_errors": data.chunk_errors,
-            "rules": [rule.model_dump() for rule in data.rules],
-            "prolog_path": data.output_path.as_posix(),
-            "generated_at": generated_at,
-        },
+        ProvenanceRecord(
+            source_path=data.relative_path,
+            source_sha256=source_hash,
+            description=data.metadata.description,
+            domain=data.metadata.domain,
+            status=status,
+            rule_count=len(data.rules),
+            summaries=data.summaries,
+            chunk_errors=data.chunk_errors,
+            rules=data.rules,
+            prolog_path=data.output_path.as_posix(),
+            generated_at=generated_at,
+        ),
     )
     return ProvenanceResult(
         provenance_path=provenance_path,

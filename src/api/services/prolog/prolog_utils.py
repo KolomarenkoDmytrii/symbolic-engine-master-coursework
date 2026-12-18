@@ -2,10 +2,11 @@
 
 import re
 
-# Define a type for valid Prolog arguments to avoid using Any
-# PrologArg = Union[str, int, float, bool, None]
 PrologArg = str | int | float | bool | None
+"""A type alias for possible Prolog predicates arguments."""
 
+PredicateArity = tuple[str, int]
+"""A type alias that defines an arity for specific predicate."""
 
 def quote_atom(value: str) -> str:
     """Escapes and quotes a string for use as a Prolog atom.

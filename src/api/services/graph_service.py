@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Optional, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import asyncio
 import logging
@@ -11,7 +11,7 @@ import logging
 import retrico
 from retrico.store.config import BaseStoreConfig
 
-from ..schemas import GraphResponse
+from ..schemas import GraphResponse, FactEntry
 from ...config import ExtractionSettings, GraphSearchSettings
 
 logger = logging.getLogger(__name__)
@@ -104,7 +104,7 @@ class GraphService:
         self._graph_config = graph_store_config
         self._entity_labels = tuple(extraction_settings.entity_labels or ())
         self._graph_search_settings = graph_search_settings
-        self._search_executor: Optional[retrico.RetriCoFusedSearch] = None
+        self._search_executor: retrico.RetriCoFusedSearch | None = None
 
     def _get_search_executor(self) -> retrico.RetriCoFusedSearch:
         """Builds and caches the fused entity and community search executor.
@@ -201,15 +201,15 @@ class GraphService:
         available.
 
         Args:
-            search_result (Mapping[str, Any]): Mapping containing `nodes` and `relations` lists.
+            subgraph (SubgraphResult): Mapping containing `nodes` and `relations` lists.
 
         Returns:
             GraphResponse: A response containing the serialized facts.
         """
-        facts: list[dict[str, list[str]]] = []
+        facts: list[FactEntry] = []
 
         for entity in subgraph.entities:
-            facts.append({entity.label: [entity.text]})
+            facts.append(FactEntry(predicate=entity.label, args=[entity.text]))
 
         for relation in subgraph.relations:
             predicate = relation.relation_type.strip().lower().replace(" ", "_")
@@ -218,6 +218,6 @@ class GraphService:
                 for value in (relation.head_text, relation.tail_text)
                 if value is not None
             ]
-            facts.append({predicate: args})
+            facts.append(FactEntry(predicate=predicate, args=args))
 
         return GraphResponse(facts=facts)

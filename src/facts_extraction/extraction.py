@@ -4,8 +4,6 @@ The facts extraction from RST documents and building a knowledge graph.
 
 from __future__ import annotations
 
-from typing import Optional
-
 import logging
 import os
 from pathlib import Path
@@ -21,14 +19,15 @@ logger = logging.getLogger(__name__)
 
 
 def _build_grah_extractor(
-    settings: ExtractionSettings, json_path: Optional[Path] = None
+    settings: ExtractionSettings, json_path: Path | None = None
 ) -> DAGExecutor:
     """
     Build a RetriCo pipeline that writes extracted graph data to a graph database and JSON.
 
     Args:
         settings (ExtractionSettings): The graph extraction settings object.
-        json_path (Optional[Path]): A path to a JSON export.
+        json_path (Path | None): A path to a JSON export. If not provided,
+        a JSON export is saved at `output/tmp.json`.
     """
     model = settings.model
     entity_labels = list(settings.entity_labels)
@@ -222,7 +221,7 @@ def _process_rst_files(
 def extract_facts(
     docs_root: Path,
     settings: ExtractionSettings,
-    output_dir: Optional[Path] = None,
+    output_dir: Path | None = None,
     force_rebuild_communities: bool = True,
     rebuild_graph_from_cache: bool = True,
 ) -> None:
@@ -233,7 +232,8 @@ def extract_facts(
     Args:
         docs_root (Path): Path to a directory with processed documents.
         settings (ExtractionSettings): The graph extraction settings object.
-        output_dir (Optional[Path]): A path to a directory where exports are stored.
+        output_dir (Path | None): A path to a directory where exports are stored, if provided.
+            Otherwise exports are stored into `docs_root / "output"` directory.
         force_rebuild_communities (bool): If true, communites are reindexed.
         rebuild_graph_from_cache (bool): If true, the knowlefge graph is rebuild
             from cached JSON exports.

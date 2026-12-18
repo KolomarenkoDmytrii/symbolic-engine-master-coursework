@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TypedDict
 
 import logging
 import re
 
 from .prolog.kg_mapper import KGMapper, collect_body_calls, collect_head_signatures
 from .prolog.prolog_builder import build_program
-from .prolog.prolog_engine import execute_prolog_query, DIAGNOSTIC_RULES
+from .prolog.prolog_engine import QueryPayload, execute_prolog_query, DIAGNOSTIC_RULES
 from .prolog.prolog_utils import (
+    PredicateArity,
     sanitize_atom,
     format_arg,
     calculate_arity,
@@ -22,14 +23,38 @@ from ..schemas import ReasoningRequest, ProofResponse, ProofAtom
 logger = logging.getLogger(__name__)
 
 
-def _prepare_goal(request: ReasoningRequest) -> tuple[str, tuple[str, int]]:
+class PredicateSignature(TypedDict):
+    """A description of a particular predicate signature.
+
+    Attributes:
+        arity (int): A number of the predicate paramaters.
+        values (list[str]): Names of the predicate parameters.
+    """
+
+    arity: int
+    values: list[str]
+
+
+class _PredicateAccumulator(TypedDict):
+    """Temporary store for a gathered predicate signature.
+
+    Attributes:
+        arity (int): A number of the predicate paramaters.
+        values (set[str]): Names of the unique predicate parameters.
+    """
+
+    arity: int
+    values: set[str]
+
+
+def _prepare_goal(request: ReasoningRequest) -> tuple[str, PredicateArity]:
     """Sanitizes and formats the reasoning goal into a Prolog-compatible string and signature.
 
     Args:
         request (ReasoningRequest): The request containing the goal details.
 
     Returns:
-        tuple[str, tuple[str, int]]: A tuple of (formatted_goal_string, goal_signature).
+        tuple[str, PredicateArity]: A tuple of (formatted_goal_string, goal_signature).
     """
     predicate = sanitize_atom(request.goal.predicate)
     subj_formatted = format_arg(request.goal.subject)
@@ -38,12 +63,12 @@ def _prepare_goal(request: ReasoningRequest) -> tuple[str, tuple[str, int]]:
     return goal_str, (predicate, 2)
 
 
-def _handle_execution_result(result: dict[str, Any]) -> ProofResponse:
+def _handle_execution_result(result: QueryPayload) -> ProofResponse:
     """Analyzes the Prolog engine's output to determine if the goal was proved
     or identify missing facts.
 
     Args:
-        result (dict[str, Any]): The result dictionary from the Prolog engine.
+        result (QueryPayload): The result dictionary from the Prolog engine.
 
     Returns:
         ProofResponse: The final response indicating the outcome of the reasoning.
@@ -171,14 +196,14 @@ class PrologService:
 
     def get_predicate_signatures(
         self, rule_set_id: str
-    ) -> dict[str, dict[str, list[str]]]:
+    ) -> dict[str, PredicateSignature]:
         """Extracts available predicates and their values from a rule set.
 
         Args:
             rule_set_id (str): The ID of the rule set to analyze.
 
         Returns:
-            dict[str, dict[str, list[str]]]: A map of predicate names to their
+            dict[str, PredicateSignature]: A map of predicate names to their
                 arity and sorted list of values.
         """
         rule_path = self.mapper.resolve_rule_path(rule_set_id)
@@ -188,7 +213,7 @@ class PrologService:
         source = rule_path.read_text(encoding="utf-8")
         clean = re.sub(r"%[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
 
-        signatures: dict[str, dict[str, Any]] = {}
+        signatures: dict[str, _PredicateAccumulator] = {}
         for name, args_raw_or_none, _ in parse_prolog_clauses(clean):
             args_raw = args_raw_or_none or ""
             arity = calculate_arity(args_raw)
@@ -207,18 +232,19 @@ class PrologService:
         }
 
     def _prepare_program_inputs(
-        self, rule_set_id: str, source_text: str, goal_signature: tuple[str, int]
-    ) -> tuple[set[tuple[str, int]], list[tuple[str, int]]]:
+        self, rule_set_id: str, source_text: str, goal_signature: PredicateArity
+    ) -> tuple[set[PredicateArity], list[PredicateArity]]:
         """Identifies KG predicates and undefined candidates required for the Prolog program.
 
         Args:
             rule_set_id (str): The ID of the rule set.
             source_text (str): The source code of the Prolog rules.
-            goal_signature (tuple[str, int]): The signature of the goal being queried.
+            goal_signature (PredicateArity): The signature of the goal being queried.
 
         Returns:
-            tuple[list[tuple[str, int]], list[tuple[str, int]]]: A tuple containing
-                the list of KG predicates and the list of sorted undefined candidates.
+            tuple[list[PredicateArity], list[PredicateArity]]: A tuple containing
+                the list of 1) KG predicates and 2) the list of sorted undefined candidates.
+                Each tuple is a (name, arity) pair.
         """
         kg_predicates = self.mapper.get_kg_predicates_for_rule(
             rule_set_id,

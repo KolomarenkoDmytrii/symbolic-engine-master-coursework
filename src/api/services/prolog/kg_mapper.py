@@ -6,24 +6,23 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Optional
 
-from .prolog_utils import calculate_arity, sanitize_atom
+from .prolog_utils import PredicateArity, calculate_arity, sanitize_atom
 
 logger = logging.getLogger(__name__)
 
 
-def collect_body_calls(source: str) -> set[tuple[str, int]]:
+def collect_body_calls(source: str) -> set[PredicateArity]:
     """Statically analyzes Prolog source to find predicates called in rule bodies.
 
     Args:
         source (str): The Prolog source code.
 
     Returns:
-        set[tuple[str, int]]: A set of signatures called in bodies.
+        set[PredicateArity]: A set of signatures called in bodies.
     """
     clean = re.sub(r"%[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
-    calls: set[tuple[str, int]] = set()
+    calls: set[PredicateArity] = set()
     for clause in re.findall(r"(?s)(.*?\.)(?=\s|$)", clean):
         if ":-" not in clause:
             continue
@@ -36,17 +35,17 @@ def collect_body_calls(source: str) -> set[tuple[str, int]]:
     return calls
 
 
-def collect_head_signatures(source: str) -> set[tuple[str, int]]:
+def collect_head_signatures(source: str) -> set[PredicateArity]:
     """Statically analyzes Prolog source to find defined rule heads.
 
     Args:
         source (str): The Prolog source code.
 
     Returns:
-        set[tuple[str, int]]: A set of signatures defined in the source.
+        set[PredicateArity]: A set of signatures defined in the source.
     """
     clean = re.sub(r"%[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
-    signatures: set[tuple[str, int]] = set()
+    signatures: set[PredicateArity] = set()
     for clause in re.findall(r"(?s)(.*?\.)(?=\s|$)", clean):
         head = clause.split(":-", 1)[0].strip().rstrip(".").strip()
         match = re.fullmatch(r"([a-z][A-Za-z0-9_]*)\s*(?:\((.*)\))?", head, re.DOTALL)
@@ -69,17 +68,17 @@ def _normalize_id(rule_set_id: str) -> str:
     return Path(rule_set_id).stem if "." in rule_set_id else rule_set_id
 
 
-def _parse_predicate_signatures(data: dict) -> set[tuple[str, int]]:
+def _parse_predicate_signatures(data: dict) -> set[PredicateArity]:
     """Extracts predicate signatures from the provenance JSON data.
 
     Args:
         data (dict): The parsed provenance JSON.
 
     Returns:
-        set[tuple[str, int]]: A set of (name, arity) tuples.
+        set[PredicateArity]: A set of (name, arity) tuples.
     """
     entries = data.get("external_predicates") or data.get("kg_predicates", [])
-    signatures: set[tuple[str, int]] = set()
+    signatures: set[PredicateArity] = set()
 
     if isinstance(entries, dict):
         for name, arity in entries.items():
@@ -135,27 +134,27 @@ class KGMapper:
         self.entity_labels: list[str] = entity_labels
         self.relation_labels: list[str] = relation_labels
 
-    def resolve_rule_path(self, rule_set_id: str) -> Optional[Path]:
+    def resolve_rule_path(self, rule_set_id: str) -> Path | None:
         """Resolves a rule set ID to a Path on disk.
 
         Args:
             rule_set_id (str): The ID of the rule set.
 
         Returns:
-            Optional[Path]: The Path object if found, otherwise None.
+            Path | None: The Path object if found, otherwise None.
         """
         normalized = _normalize_id(rule_set_id)
         path_str = self.rule_index.get(normalized) or self.rule_index.get(rule_set_id)
         return Path(path_str) if path_str else None
 
-    def resolve_provenance_path(self, rule_set_id: str) -> Optional[Path]:
+    def resolve_provenance_path(self, rule_set_id: str) -> Path | None:
         """Resolves a rule set ID to its corresponding provenance JSON Path.
 
         Args:
             rule_set_id (str): The ID of the rule set.
 
         Returns:
-            Optional[Path]: The Path object if found, otherwise None.
+            Path | None: The Path object if found, otherwise None.
         """
         normalized = _normalize_id(rule_set_id)
         path_str = self.provenance_index.get(normalized) or self.provenance_index.get(
@@ -163,11 +162,11 @@ class KGMapper:
         )
         return Path(path_str) if path_str else None
 
-    def get_schema_predicates(self) -> set[tuple[str, int]]:
+    def get_schema_predicates(self) -> set[PredicateArity]:
         """Generates a set of predicates based on the provided schema labels.
 
         Returns:
-            set[tuple[str, int]]: A set of (predicate_name, arity) tuples.
+            set[PredicateArity]: A set of (predicate_name, arity) tuples.
         """
         entities = {(sanitize_atom(label), 1) for label in self.entity_labels}
         relations = {(sanitize_atom(label), 2) for label in self.relation_labels}
@@ -177,17 +176,17 @@ class KGMapper:
         self,
         rule_set_id: str,
         source_text: str,
-        goal_signature: tuple[str, int],
-    ) -> set[tuple[str, int]]:
+        goal_signature: PredicateArity,
+    ) -> set[PredicateArity]:
         """Determines which predicates from the KG should be treated as external for a rule set.
 
         Args:
             rule_set_id (str): The ID of the rule set.
             source_text (str): The raw source code of the Prolog rules.
-            goal_signature (tuple[str, int]): The signature of the query goal.
+            goal_signature (PredicateArity): The signature of the query goal.
 
         Returns:
-            set[tuple[str, int]]: A set of signatures identified as external KG predicates.
+            set[PredicateArity]: A set of signatures identified as external KG predicates.
         """
         provenance_path = self.resolve_provenance_path(rule_set_id)
 
