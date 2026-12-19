@@ -40,7 +40,7 @@ class FactEntry(BaseModel):
     """
 
     predicate: str = Field(description="The predicate name (e.g., 'sensor_status')")
-    args: list[str] = Field(
+    args: list[PrologArg] = Field(
         description="A list of ground arguments (e.g., ['gps', 'active'])"
     )
 

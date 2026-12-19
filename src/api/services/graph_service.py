@@ -30,7 +30,7 @@ class EntityResult(Protocol):
     """Structural type for an entity returned in a graph result."""
 
     label: str
-    text: str
+    entity_type: str
 
 
 # pylint: disable=too-few-public-methods
@@ -186,7 +186,7 @@ class GraphService:
             if raw_result is None:
                 raise ValueError("RetriCo context has no fusion_result.")
 
-            return self._serialize(raw_result.subgraph)
+            return self._serialize(raw_result["subgraph"])
 
         except Exception as exc:
             logger.exception("Graph search failed for query=%r", query)
@@ -209,7 +209,7 @@ class GraphService:
         facts: list[FactEntry] = []
 
         for entity in subgraph.entities:
-            facts.append(FactEntry(predicate=entity.label, args=[entity.text]))
+            facts.append(FactEntry(predicate=entity.entity_type, args=[entity.label]))
 
         for relation in subgraph.relations:
             predicate = relation.relation_type.strip().lower().replace(" ", "_")
